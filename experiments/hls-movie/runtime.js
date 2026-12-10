@@ -78,7 +78,7 @@
   let startupTimer, stage, startupHint;
   let qualityLimit = 'Auto', measuredSize = '', ladderInfo = '';
   function drawBadge() {
-    if (badge) badge.textContent = 'hls.js 1.6.13 · all streams test 40' +
+    if (badge) badge.textContent = 'hls.js 1.6.13 · all streams test 41' +
       (stage ? ' · ' + stage : '') + (measuredSize ? ' · ' + qualityLimit + ' → ' + measuredSize : '') +
       (ladderInfo ? ' · ' + ladderInfo : '');
   }
@@ -106,13 +106,16 @@
   const tracks = audio => (audio ? engine?.audioTracks : engine?.subtitleTracks)?.map((t, i) => ({
     trackId: i, name: t.name || '', language: t.lang || '',
   })) || [];
+  let switchingAudio = null;
   const audio = {
     getTracks: () => tracks(true), getActiveId: () => engine?.audioTrack ?? -1,
     getTrackById: id => tracks(true)[id],
     setActiveById: id => {
       if (engine && tracks(true)[id] && engine.audioTrack !== Number(id)) {
         record('AUDIO_REQUEST:' + Number(id));
-        engine.audioTrack = Number(id);
+        const hls = engine;
+        switchingAudio = !loading && !video.paused && !video.seeking ? hls : null;
+        try { hls.audioTrack = Number(id); } finally { switchingAudio = null; }
       }
     },
   };
@@ -283,7 +286,24 @@
       // recording: honor the sender's position, including an explicit zero.
       const startPosition = !live && Number.isFinite(request.currentTime) && request.currentTime >= 0
         ? request.currentTime : recording ? 0 : -1;
-      const hls = new Hls({...drm, ...probe, startPosition,
+      class ReceiverHls extends Hls {
+        trigger(event, detail) {
+          // A manual language change can synchronously discard all queued audio.
+          // Keep the playable prefix while the new rendition starts arriving.
+          if (switchingAudio === this && event === Hls.Events.BUFFER_FLUSHING &&
+              detail?.type === 'audio' && detail.startOffset === 0 && detail.endOffset === Infinity) {
+            const now = video.currentTime, ranges = video.buffered;
+            for (let i = 0; i < (ranges?.length || 0); i++) {
+              if (ranges.start(i) <= now && now < ranges.end(i)) {
+                detail = {...detail, startOffset:Math.min(now + 4, ranges.end(i))};
+                break;
+              }
+            }
+          }
+          return super.trigger(event, detail);
+        }
+      }
+      const hls = new ReceiverHls({...drm, ...probe, startPosition,
         // Some TV receivers play HD manually but report it unsupported to the
         // optional ABR decodingInfo probe. Keep MSE codec and DRM checks intact.
         ...(!(data.maxHeight > 0) && {useMediaCapabilities:false, startLevel:-1, testBandwidth:!warmEstimate,
@@ -484,7 +504,7 @@
       const bus = transport.getCastMessageBus(ns, sdk.CastMessageBus.MessageType.JSON);
       buses.set(ns, bus); bus.onMessage = event => {
         if (event.data?.type === 'movie-test-trace-read') {
-          bus.send(event.senderId, {type:'movie-test-trace', build:40, trace:trace.slice()});
+          bus.send(event.senderId, {type:'movie-test-trace', build:41, trace:trace.slice()});
         } else fn(event);
       };
     },

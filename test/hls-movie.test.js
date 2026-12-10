@@ -24,6 +24,7 @@ test('movie receiver handles Cast LOAD with Widevine, bookmark and clear replace
     on(k, fn) { this.handlers[k] = fn; }
     attachMedia(v) { assert.equal(v, video); this.handlers.attached(); }
     loadSource(url) { this.url = url; }
+    trigger(_, detail) { this.lastFlush = detail; }
     destroy() { this.destroyed = true; }
   }
   const cast = {receiver:{CastReceiverManager:{getInstance: () => ({})}, MediaManager}};
@@ -152,6 +153,24 @@ test('movie receiver handles Cast LOAD with Widevine, bookmark and clear replace
   subtitles.setActiveByIds([0]);
   assert.equal(player.subtitleDisplay,true);
   assert.equal(subtitles.getActiveIds()[0],0);
+  Hls.Events.BUFFER_FLUSHING = 'flush';
+  video.currentTime = 20;
+  video.buffered = {length:1,start:()=>10,end:()=>29};
+  player.audioTracks = [{name:'A'}, {name:'B'}];
+  const flush = type => player.trigger('flush', {type,startOffset:0,endOffset:Infinity});
+  let audioId = 0;
+  Object.defineProperty(player,'audioTrack',{get:()=>audioId,set:id=>{
+    audioId = id;
+    flush('video'); assert.equal(player.lastFlush.startOffset,0);
+    flush('audio');
+  }});
+  mgr.getAudioTracksManager().setActiveById(1);
+  assert.equal(player.lastFlush.startOffset,24);
+  flush('audio'); assert.equal(player.lastFlush.startOffset,0);
+  video.paused = true;
+  mgr.getAudioTracksManager().setActiveById(0);
+  assert.equal(player.lastFlush.startOffset,0);
+  video.paused = false;
   for (const [height, index] of [[240,2],[720,0],[-1,undefined],[360,2],[144,2]]) {
     load({contentKey:'film', maxHeight:height});
     player.levels = [{height:720},{height:0},{height:240},{height:1080}];
