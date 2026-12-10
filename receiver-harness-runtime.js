@@ -35,7 +35,7 @@
             position: absolute; left: 8%; right: 8%; bottom: 8%; z-index: 2;
             display: flex; justify-content: center; color: white; font: 600 4.4vh Inter, Arial;
           }
-          .shaka-text-container span { padding: .08em .28em; }
+          .shaka-text-container span { padding: .08em .28em; white-space: pre-line; text-align:center; }
         </style>
         <video id="visual" hidden muted playsinline preload="metadata"></video>
         <div id="shade"></div>
@@ -176,9 +176,8 @@
     renderCaption(ids) {
       const selected = this.text.getTrackById(ids[0]);
       const player = document.getElementById('receiver-player');
-      player?.setCaption(selected
-        ? `${selected.name || selected.language}: browser receiver preview`
-        : '');
+      const samples = ['First line — начало реплики.', 'Second line — продолжение.', 'Third line — третья строка видна?', 'Fourth line — нижняя граница.'];
+      player?.setCaption(selected ? samples.slice(0, captionLines || 1).join('\n') : '');
     }
 
     play() {
@@ -281,6 +280,7 @@
     {trackId: 103, type: 'TEXT', name: 'Czech', language: 'cs'},
   ];
 
+  let senderLanguage = 'ru', captionLines = 0, loadSequence = 0;
   function requestFor(kind) {
     const now = Math.floor(Date.now() / 1000);
     const common = {
@@ -296,7 +296,8 @@
       },
     };
     const customData = {
-      uiLanguage: 'ru', // Presets model a Russian-language sender, independently of the browser.
+      uiLanguage: senderLanguage,
+      loadId: ++loadSequence,
       contentKey: `browser-harness:${kind}`,
       backgroundUrl: background,
       artworkUrl: artwork,
@@ -311,7 +312,7 @@
       programmeEnd: now + 1800,
       durationSec: kind === 'recording' ? 3600 : 8610,
       selectedAudioId: 1,
-      selectedSubtitleId: -1,
+      selectedSubtitleId: captionLines ? 101 : -1,
       qualityOptions: [
         {maxHeight: -1, label: 'Auto'},
         {maxHeight: 1080, label: '1080p'},
@@ -347,15 +348,20 @@
           color:#fff; font:600 12px Inter,Arial; cursor:pointer; }
         button:hover, button:focus { border-color:#20c5c9; outline:none; background:#20414a; }
         .remote { margin-top:8px; grid-template-columns:repeat(5,1fr); }
+        .panel { max-height:calc(100vh - 60px); overflow:auto; }
+        label { display:flex; align-items:center; justify-content:space-between; margin:6px 0; gap:5px; }
         #collapse { width:32px; min-height:28px; } .collapsed .body { display:none; }
       </style>
       <div class="panel">
         <div class="head"><strong>Browser Cast</strong><button id="collapse">-</button></div>
         <div class="body">
+          <label>Язык интерфейса <select id="lang"></select></label>
+          <label>Строки субтитров <select id="lines"><option value="0">Выкл.</option><option>1</option><option>2</option><option>3</option><option>4</option></select></label>
           <div class="grid">
             <button data-action="movie">Фильм</button><button data-action="series">Сериал</button>
             <button data-action="live">Эфир</button><button data-action="recording">Запись</button>
             <button data-action="buffer">Буфер</button><button data-action="error">Ошибка</button>
+            <button data-action="near-end">За 3 с до конца фильма</button>
           </div>
           <div class="grid remote">
             <button data-key="ArrowLeft">◀</button><button data-key="ArrowUp">▲</button>
@@ -372,6 +378,22 @@
     `;
     document.body.append(host);
     const panel = root.querySelector('.panel');
+    const lang = root.getElementById('lang');
+    const names = typeof Intl.DisplayNames === 'function' ? new Intl.DisplayNames(['ru'], {type:'language'}) : null;
+    for (const code of 'bg bs-BA cs el el-CY en et hr hu lt lv mk pl ro ru sk sl sq sr sr-ME uk xx'.split(' ')) {
+      lang.add(new Option(code === 'xx' ? 'Неизвестный → English' : (names?.of(code) || code), code));
+    }
+    lang.value = senderLanguage;
+    lang.onchange = () => {
+      senderLanguage = lang.value;
+      const data = context.player.currentRequest?.media?.customData;
+      if (data) context.dispatchCustomMessage('urn:x-cast:tv.sweet.castdrm', {type:'set-ui-language', uiLanguage:senderLanguage, contentKey:data.contentKey, loadId:data.loadId});
+    };
+    const lines = root.getElementById('lines');
+    lines.onchange = () => {
+      captionLines = Number(lines.value);
+      context.player.text.setActiveByIds(captionLines ? [101] : []);
+    };
     root.getElementById('collapse').addEventListener('click', event => {
       event.stopPropagation();
       panel.classList.toggle('collapsed');
@@ -382,6 +404,10 @@
         const action = button.dataset.action;
         if (['movie', 'series', 'live', 'recording'].includes(action)) {
           context.player.load(requestFor(action));
+        } else if (action === 'near-end') {
+          const request = requestFor('movie');
+          request.currentTime = request.media.customData.durationSec - 3;
+          context.player.load(request);
         } else if (action === 'pause') {
           context.player.pause();
         } else if (action === 'play') {
