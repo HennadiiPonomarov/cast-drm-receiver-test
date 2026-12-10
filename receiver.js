@@ -109,6 +109,7 @@ let thumbnailRenderReported = false;
 let thumbnailRenderKey = '';
 let pendingThumbnailImage = null;
 let controlsTimer = null;
+let scrubHoldTimer = null;
 let controlsGeneration = 0;
 let menuSection = 'audio';
 let menuSelection = 0;
@@ -1925,6 +1926,7 @@ function cacheTimelineBounds() {
 
 function scheduleControlsHide(delay = 2800) {
   controlsTimer = clearTimer(controlsTimer);
+  if (scrubHoldTimer !== null) return;
   const generation = controlsGeneration;
   controlsTimer = setTimeout(() => {
     controlsTimer = null;
@@ -3158,7 +3160,7 @@ function showSeekPreview(positionSeconds, autoHide = false, rangeOverride = null
   previewSeekPosition = position;
   if (!refreshOnly) {
     seekPreviewTimer = clearTimer(seekPreviewTimer);
-    if (autoHide) seekPreviewTimer = setTimeout(hideSeekPreview, 1300);
+    if (autoHide && scrubHoldTimer === null) seekPreviewTimer = setTimeout(hideSeekPreview, 1300);
   }
   const range = rangeOverride || receiverSeekWindow();
   updatePauseProgress(position, range);
@@ -3209,6 +3211,7 @@ function hideSeekPreview() {
 }
 
 function resetPresentationLayers(keepQualityBar = false) {
+  scrubHoldTimer = clearTimer(scrubHoldTimer);
   pendingSeek = null;
   previewSeekPosition = null;
   if (seekPreviewFrame !== null) {
@@ -4660,6 +4663,22 @@ context.addCustomMessageListener(TRACKS_CHANNEL, event => {
         && message.loadId === currentPresentation?.loadId) {
       pendingControlAfterLoad.loadObserved = true;
       restorePendingControlAfterLoad(true);
+    } else if (message?.type === 'scrub-hold' && usesCustomControls()) {
+      const wasHeld = scrubHoldTimer !== null;
+      scrubHoldTimer = clearTimer(scrubHoldTimer);
+      if (message.held === true) {
+        seekPreviewTimer = clearTimer(seekPreviewTimer);
+        // Renewed even for a stationary pointer. Recover if the sender disappears.
+        scrubHoldTimer = setTimeout(() => {
+          scrubHoldTimer = null;
+          hideSeekPreview();
+          scheduleControlsHide();
+        }, 12000);
+        if (!wasHeld) showPause(false);
+      } else if (wasHeld) {
+        hideSeekPreview();
+        scheduleControlsHide();
+      }
     } else if (message?.type === 'seek-preview' && usesCustomControls()) {
       if (message.visible === false) {
         hideSeekPreview();
