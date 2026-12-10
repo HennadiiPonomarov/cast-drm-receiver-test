@@ -16,10 +16,16 @@
   const keys = words => Object.fromEntries(words.split(' ').map(key => [key, key]));
   let engine = null, loading = false, current = null, style = {};
   const badge = document.querySelector('#receiver-build');
+  const trace = [];
+  function record(label) {
+    if (trace.length >= 96) trace.shift();
+    trace.push({t: Date.now(), label});
+  }
   let startupTimer, stage, startupHint;
   const mark = value => {
     stage = value;
-    if (badge) badge.textContent = 'hls.js 1.6.13 · movie test 5' + (value ? ' · ' + value : '');
+    record(value || 'PLAYING');
+    if (badge) badge.textContent = 'hls.js 1.6.13 · movie test 6' + (value ? ' · ' + value : '');
   };
   function finishStartup() {
     clearTimeout(startupTimer);
@@ -88,7 +94,19 @@
           ...(data.certificateUrl ? {serverCertificateUrl: data.certificateUrl} : {}),
         }},
       } : {};
-      const hls = new Hls({...drm, startPosition: !data.isLive && request.currentTime > 0 ? request.currentTime : -1});
+      const Loader = Hls.DefaultConfig?.loader;
+      const probe = Loader ? {pLoader: class extends Loader {
+        load(ctx, config, callbacks) {
+          super.load(ctx, config, {...callbacks, onSuccess: (...args) => {
+            try {
+              const kind = ['manifest','level','audioTrack','subtitleTrack'].includes(ctx.type) ? ctx.type : 'playlist';
+              if (typeof args[0]?.data === 'string') record(kind + ':' + moviePlaylistFacts(args[0].data));
+            } catch (_) { record('PLAYLIST_PROBE_FAILED'); }
+            callbacks.onSuccess(...args);
+          }});
+        }
+      }} : {};
+      const hls = new Hls({...drm, ...probe, startPosition: !data.isLive && request.currentTime > 0 ? request.currentTime : -1});
       engine = hls;
       emit('BUFFERING', {isBuffering:true});
       startupTimer = setTimeout(() => {
@@ -105,6 +123,7 @@
             // Only report a bundle line/column, never a URL, stack or exception message.
             const frame = /hls\.min\.js:(\d{1,8}:\d{1,8})\b/.exec(String(e.error?.stack || ''));
             firstException = [e.details, event, name, frame?.[1]].filter(Boolean).join(':');
+            record(firstException);
           }
           startupHint = firstException || firstDrmError || e.details;
           return;
@@ -184,7 +203,11 @@
     getPlayerManager: () => manager,
     addCustomMessageListener(ns, fn) {
       const bus = transport.getCastMessageBus(ns, sdk.CastMessageBus.MessageType.JSON);
-      buses.set(ns, bus); bus.onMessage = fn;
+      buses.set(ns, bus); bus.onMessage = event => {
+        if (event.data?.type === 'movie-test-trace-read') {
+          bus.send(event.senderId, {type:'movie-test-trace', build:6, trace:trace.slice()});
+        } else fn(event);
+      };
     },
     sendCustomMessage(ns, id, msg) { if (id) buses.get(ns)?.send(id,msg); else buses.get(ns)?.broadcast(msg); },
     start: () => { mark('WAIT_LOAD'); transport.start(); }, stop: () => transport.stop(),
