@@ -3934,12 +3934,36 @@ function handleReceiverKeyUp(event) {
 }
 
 // Some TV remotes generate pointer clicks instead of D-pad/OK events.
-for (const name of ['picture', 'speed']) {
+let lastMouseActivity = -Infinity;
+function revealPointerControls(event) {
+  if (!usesCustomControls() || !currentPresentation || playbackHasError || isOptionsVisible() ||
+      event.target?.closest?.('#sweet-harness-panel, [data-control]')) return;
+  if (event.type === 'mousemove') {
+    const now = performance.now();
+    if (now - lastMouseActivity < 150) return;
+    lastMouseActivity = now;
+  }
+  if (controlsAreVisible()) scheduleControlsHide();
+  else showPause(true);
+}
+window.addEventListener('mousemove', revealPointerControls, true);
+window.addEventListener('click', revealPointerControls, true);
+optionsListElement?.addEventListener('click', event => {
+  const row = event.target.closest?.('[data-option-index]');
+  if (!row || !isOptionsVisible()) return;
+  menuSelection = Number(row.dataset.optionIndex);
+  menuFocusArea = 'list';
+  applySelectedOption();
+});
+optionsCloseElement?.addEventListener('click', () => {
+  if (isOptionsVisible()) closeOptionsAndRestoreFocus();
+});
+for (const name of CONTROL_ORDER) {
   const control = controlElementFor(name);
   control?.addEventListener('click', () => {
     if (!usesCustomControls() || !controlsAreVisible() || control.hidden || isOptionsVisible()) return;
     setControlsFocus('actions', CONTROL_ORDER.indexOf(name));
-    cycleReceiverSetting(name);
+    activateFocusedControl();
   });
 }
 
