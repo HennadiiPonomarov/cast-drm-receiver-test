@@ -724,19 +724,24 @@ function scheduleSubtitleLayout(container) {
 }
 
 function styleSubtitleContainer(container) {
-  const transform = subtitlesLifted ? 'translateY(-30vh)' : 'translateY(-7vh)';
-  if (container.style.getPropertyValue('transform') !== transform) {
-    container.style.setProperty('transform', transform, 'important');
+  const height = document.documentElement.clientHeight;
+  const bar = subtitlesLifted && controlsAreVisible() ? pauseTimelineElement?.getBoundingClientRect() : null;
+  const safeBottom = height * 0.045;
+  const anchor = bar?.height ? Math.min(height - safeBottom, bar.top - Math.max(8, height * 0.015)) : height - safeBottom;
+  const parentBottom = container.offsetParent?.getBoundingClientRect().bottom || height;
+  const bottom = Math.max(0, Math.round(parentBottom - anchor)) + 'px';
+  if (container.style.bottom !== bottom) {
+    container.style.setProperty('bottom', bottom, 'important');
     subtitleLiftUntil.set(container, performance.now() + 200);
   }
   if (!container.style.getPropertyValue('transition')) {
     container.style.setProperty(
       'transition',
-      'transform 180ms cubic-bezier(0.22, 1, 0.36, 1)',
+      'bottom 180ms cubic-bezier(0.22, 1, 0.36, 1)',
       'important');
   }
   if (!container.style.getPropertyValue('will-change')) {
-    container.style.setProperty('will-change', 'transform', 'important');
+    container.style.setProperty('will-change', 'bottom', 'important');
   }
   styleSubtitleTextElement(container);
   container.querySelectorAll('*').forEach(styleSubtitleTextElement);
@@ -3973,6 +3978,7 @@ for (const name of CONTROL_ORDER) {
 window.addEventListener('keydown', handleReceiverKey, true);
 window.addEventListener('keyup', handleReceiverKeyUp, true);
 window.addEventListener('resize', () => {
+  requestAnimationFrame(applySubtitleViewportPosition);
   timelineBoundsCache = null;
   visitOpenRoots(document, root =>
     root.querySelectorAll('.shaka-text-container').forEach(scheduleSubtitleLayout));
