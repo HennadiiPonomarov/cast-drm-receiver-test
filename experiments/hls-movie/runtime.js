@@ -27,10 +27,26 @@
     trace.push({t: Date.now(), label});
   }
   let startupTimer, stage, startupHint;
+  let qualityLimit = 'Auto', measuredSize = '';
+  function drawBadge() {
+    if (badge) badge.textContent = 'hls.js 1.6.13 · all streams test 21' +
+      (stage ? ' · ' + stage : '') + (measuredSize ? ' · ' + qualityLimit + ' → ' + measuredSize : '');
+  }
+  function measureVideo() {
+    if (!current || !engine || loading) return;
+    const w = video.videoWidth, h = video.videoHeight;
+    const size = w > 0 && h > 0 ? w + '×' + h : '';
+    if (measuredSize === size) return;
+    measuredSize = size;
+    if (size) record('VIDEO:' + w + 'x' + h);
+    drawBadge();
+  }
+  video.addEventListener('resize', measureVideo);
+  video.addEventListener('playing', measureVideo);
   const mark = value => {
     stage = value;
     record(value || 'PLAYING');
-    if (badge) badge.textContent = 'hls.js 1.6.13 · all streams test 20' + (value ? ' · ' + value : '');
+    drawBadge();
   };
   function finishStartup() {
     clearTimeout(startupTimer);
@@ -61,6 +77,8 @@
     startupHint = '';
     const previous = engine;
     engine = null; current = null; loading = false;
+    measuredSize = ''; qualityLimit = 'Auto';
+    drawBadge();
     reportedDuration = 0;
     previous?.destroy();
   }
@@ -90,6 +108,7 @@
     current = request;
     const unpack = value => value?.sweetPlayback || value || {};
     const data = {...unpack(request.customData), ...unpack(request.media.customData)};
+    qualityLimit = data.maxHeight > 0 ? data.maxHeight + 'p max' : 'Auto';
     const recording = data.isRecording === true || data.contentKind === 'recording';
     const live = !recording && (data.isLive === true || data.contentKind === 'live' || request.media.streamType === 'LIVE');
     record(recording ? 'RECORDING' : live ? 'LIVE' : 'VOD');
@@ -249,6 +268,7 @@
   video.addEventListener('loadedmetadata', () => {
     if (!engine || !loading) return;
     loading = false;
+    measureVideo();
     if (subtitlesOff) engine.subtitleTrack = -1;
     reportDuration();
     if (current?.autoplay === false) { finishStartup(); mark('PAUSED'); }
@@ -292,7 +312,7 @@
       const bus = transport.getCastMessageBus(ns, sdk.CastMessageBus.MessageType.JSON);
       buses.set(ns, bus); bus.onMessage = event => {
         if (event.data?.type === 'movie-test-trace-read') {
-          bus.send(event.senderId, {type:'movie-test-trace', build:20, trace:trace.slice()});
+          bus.send(event.senderId, {type:'movie-test-trace', build:21, trace:trace.slice()});
         } else fn(event);
       };
     },
