@@ -3725,6 +3725,7 @@ function consumeRemoteKey(event) {
 }
 
 function handleReceiverKey(event) {
+  if (event.target?.id === 'sweet-harness-panel') return;
   const key = event.key || '';
   const eventCode = event.code || event.keyIdentifier || '';
   const code = Number(event.keyCode || event.which || 0);
@@ -3918,6 +3919,7 @@ function handleReceiverKey(event) {
 }
 
 function handleReceiverKeyUp(event) {
+  if (event.target?.id === 'sweet-harness-panel') return;
   if (!usesCustomControls()) {
     return;
   }

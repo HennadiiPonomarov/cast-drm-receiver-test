@@ -137,6 +137,7 @@
     getTextTracksManager() { return this.text; }
 
     load(request) {
+      this.cancelTimers();
       const interceptor = this.interceptors.get('LOAD');
       this.currentRequest = interceptor ? interceptor(request) : request;
       const media = this.currentRequest.media || {};
@@ -152,15 +153,13 @@
       this.currentTime = Number(this.currentRequest.currentTime) || 0;
       this.duration = data.isLive ? -1 : (Number(data.durationSec) || 8610);
       this.state = PLAYER_STATE.BUFFERING;
+      this.wantPlay = this.currentRequest.autoplay !== false;
       this.updateVisual(media, data);
       this.emit(EVENT.BUFFERING, {isBuffering: true});
-      window.setTimeout(() => {
-        this.state = this.currentRequest.autoplay === false
-          ? PLAYER_STATE.PAUSED
-          : PLAYER_STATE.PLAYING;
+      this.loadTimer = window.setTimeout(() => {
+        this.loadTimer = null;
         this.emit(EVENT.PLAYER_LOAD_COMPLETE, {});
-        this.emit(EVENT.BUFFERING, {isBuffering: false});
-        this.emit(this.state === PLAYER_STATE.PAUSED ? EVENT.PAUSE : EVENT.PLAYING, {});
+        this.finishBuffer();
       }, 450);
     }
 
@@ -180,13 +179,37 @@
       player?.setCaption(selected ? samples.slice(0, captionLines || 1).join('\n') : '');
     }
 
+    cancelTimers() {
+      clearTimeout(this.loadTimer);
+      clearTimeout(this.bufferTimer);
+      this.loadTimer = this.bufferTimer = null;
+    }
+    buffer() {
+      if (this.state === PLAYER_STATE.IDLE) return;
+      clearTimeout(this.bufferTimer);
+      this.state = PLAYER_STATE.BUFFERING;
+      this.emit(EVENT.BUFFERING, {isBuffering:true});
+      this.bufferTimer = setTimeout(() => {
+        this.bufferTimer = null;
+        this.finishBuffer();
+      }, 2800);
+    }
+    finishBuffer() {
+      if (this.loadTimer || this.bufferTimer) return;
+      this.state = this.wantPlay ? PLAYER_STATE.PLAYING : PLAYER_STATE.PAUSED;
+      this.emit(EVENT.BUFFERING, {isBuffering:false});
+      this.emit(this.wantPlay ? EVENT.PLAYING : EVENT.PAUSE, {});
+    }
     play() {
       if (this.state === PLAYER_STATE.IDLE) return;
+      this.wantPlay = true;
+      if (this.loadTimer || this.bufferTimer) return;
       this.state = PLAYER_STATE.PLAYING;
       this.emit(EVENT.PLAYING, {});
     }
     pause() {
       if (this.state === PLAYER_STATE.IDLE) return;
+      this.wantPlay = false;
       this.state = PLAYER_STATE.PAUSED;
       this.emit(EVENT.PAUSE, {});
     }
@@ -197,6 +220,7 @@
       this.emit(EVENT.TIME_UPDATE, {});
     }
     stop() {
+      this.cancelTimers();
       this.state = PLAYER_STATE.IDLE;
       this.emit(EVENT.REQUEST_STOP, {});
     }
@@ -432,8 +456,7 @@
         } else if (action === 'play') {
           context.player.play();
         } else if (action === 'buffer') {
-          context.player.emit(EVENT.BUFFERING, {isBuffering: true});
-          window.setTimeout(() => context.player.emit(EVENT.BUFFERING, {isBuffering: false}), 2800);
+          context.player.buffer();
         } else if (action === 'error') {
           context.player.emit(EVENT.ERROR, {errorCode: 905, reason: 'Browser harness error'});
         }
