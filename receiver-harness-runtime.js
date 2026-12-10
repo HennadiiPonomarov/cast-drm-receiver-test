@@ -37,7 +37,7 @@
           }
           .shaka-text-container span { padding: .08em .28em; }
         </style>
-        <video id="visual" muted playsinline preload="metadata" src="assets/harness-aspect.webm"></video>
+        <video id="visual" muted playsinline preload="metadata" poster="assets/harness-lake.svg" src="assets/harness-aspect.webm?v=lake2"></video>
         <div id="shade"></div>
         <div class="shaka-text-container"><span id="caption"></span></div>
         <tv-overlay></tv-overlay>
