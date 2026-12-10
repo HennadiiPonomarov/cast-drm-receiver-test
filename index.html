@@ -3,6 +3,7 @@
   <head>
     <meta charset="utf-8">
     <meta name="sweet-receiver-version" content="0.0.8">
+    <meta name="sweet-receiver-build" content="15">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>SWEET Cast Lab Receiver</title>
     <script src="https://www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js"></script>
@@ -59,6 +60,9 @@
         font-family: 'Inter', Arial, sans-serif;
       }
 
+      #receiver-version { position:fixed; top:1.2vh; left:3vw; z-index:50; pointer-events:none;
+        color:#fff; background:rgba(0,0,0,.62); padding:2px 7px; border-radius:4px;
+        font:500 clamp(11px,1.35vh,20px)/1.2 Arial,sans-serif; }
       cast-media-player {
         position: fixed;
         inset: 0;
@@ -1265,9 +1269,10 @@
 
     </style>
     <script defer src="receiver-core.js?v=0.0.8"></script>
-    <script defer src="receiver.js?v=subs14"></script>
+    <script defer src="receiver.js?v=badge15"></script>
   </head>
   <body>
+    <span id="receiver-version" hidden></span>
     <cast-media-player id="receiver-player"></cast-media-player>
     <div id="receiver-idle" aria-hidden="true">
       <img id="receiver-idle-logo" src="assets/sweet-tv-logo.png" alt="SWEET.TV">

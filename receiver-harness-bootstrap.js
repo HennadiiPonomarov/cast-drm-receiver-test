@@ -6,6 +6,7 @@
 
   const source = await response.text();
   const receiverDocument = new DOMParser().parseFromString(source, 'text/html');
+  receiverDocument.querySelectorAll('meta[name^="sweet-receiver-"]').forEach(meta => document.head.append(meta.cloneNode(true)));
   receiverDocument.querySelectorAll('style').forEach(sourceStyle => {
     const style = document.createElement('style');
     style.textContent = sourceStyle.textContent;
@@ -15,7 +16,7 @@
 
   const loadScript = src => new Promise((resolve, reject) => {
     const script = document.createElement('script');
-    script.src = src + '?v=subs14';
+    script.src = src + '?v=badge15';
     script.onload = resolve;
     script.onerror = reject;
     document.head.append(script);

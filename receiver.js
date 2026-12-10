@@ -26,6 +26,13 @@ const loaderElement = document.getElementById('receiver-loader');
 const loaderLabelElement = document.getElementById('receiver-loader-label');
 const idleElement = document.getElementById('receiver-idle');
 const playerElement = document.getElementById('receiver-player');
+const versionBadge = document.getElementById('receiver-version');
+const receiverVersion = document.querySelector('meta[name="sweet-receiver-version"]')?.content;
+const receiverBuild = document.querySelector('meta[name="sweet-receiver-build"]')?.content;
+if (versionBadge && receiverVersion) {
+  versionBadge.textContent = 'v' + receiverVersion + (receiverBuild ? ' · r' + receiverBuild : '');
+  versionBadge.hidden = false;
+}
 let requestedPlaybackRate = 1;
 const RECEIVER_PLAYBACK_RATES = Object.freeze([1, 1.25, 1.5, 1.75, 2]);
 const RECEIVER_PICTURE_MODES = Object.freeze(['fit', 'fill', 'fixed-width', 'fixed-height']);
