@@ -34,7 +34,7 @@ if (versionBadge && receiverVersion) {
   versionBadge.hidden = false;
 }
 let requestedPlaybackRate = 1;
-const RECEIVER_PLAYBACK_RATES = Object.freeze([1, 1.25, 1.5, 1.75, 2]);
+const RECEIVER_PLAYBACK_RATES = Object.freeze([0.25, 0.5, 0.75, 1, 1.25, 1.5, 2]);
 const RECEIVER_PICTURE_MODES = Object.freeze(['fit', 'fill', 'fixed-width', 'fixed-height']);
 let receiverPictureMode = 'fit';
 let observedVideo = null;
@@ -2004,7 +2004,7 @@ function schedulePauseProgressUpdate() {
   });
 }
 
-const rateIcons = {1:'ic_speed', 1.25:'ic_speed_1_25', 1.5:'ic_speed_1_5', 1.75:'ic_speed_1_75', 2:'ic_speed_2'};
+const rateIcons = {0.25:'ic_speed_0_25', 0.5:'ic_speed_0_5', 0.75:'ic_speed_0_75', 1:'ic_speed', 1.25:'ic_speed_1_25', 1.5:'ic_speed_1_5', 1.75:'ic_speed_1_75', 2:'ic_speed_2'};
 function setControlIcon(label, name) {
   const img = label?.parentElement?.querySelector('img');
   if (!img) return;
