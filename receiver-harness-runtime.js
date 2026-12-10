@@ -271,7 +271,6 @@
   };
 
   const background = 'assets/harness-lake.svg';
-  const artwork = 'assets/harness-lake.svg';
   const standardTracks = [
     {trackId: 1, type: 'AUDIO', name: 'English Stereo', language: 'en'},
     {trackId: 2, type: 'AUDIO', name: 'Slovak Stereo', language: 'sk'},
@@ -293,7 +292,7 @@
             : 'National Geographic HD',
         subtitle: kind === 'series' ? 'Season 1, Episode 1' : '',
         images: [{url: kind === 'live' || kind === 'recording' ? 'assets/harness-channel.svg'
-          : kind === 'movie' ? 'assets/harness-movie.svg' : artwork}],
+          : 'assets/harness-portrait.svg'}],
       },
     };
     const customData = {
