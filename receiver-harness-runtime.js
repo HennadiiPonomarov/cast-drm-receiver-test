@@ -184,6 +184,12 @@
       clearTimeout(this.bufferTimer);
       this.loadTimer = this.bufferTimer = null;
     }
+    fail(error) {
+      this.cancelTimers();
+      this.wantPlay = false;
+      this.state = PLAYER_STATE.IDLE;
+      this.emit(EVENT.ERROR, error);
+    }
     buffer() {
       if (this.state === PLAYER_STATE.IDLE) return;
       clearTimeout(this.bufferTimer);
@@ -458,7 +464,7 @@
         } else if (action === 'buffer') {
           context.player.buffer();
         } else if (action === 'error') {
-          context.player.emit(EVENT.ERROR, {errorCode: 905, reason: 'Browser harness error'});
+          context.player.fail({errorCode: 905, reason: 'Browser harness error'});
         }
         window.setTimeout(() => document.body.focus(), 0);
       });
