@@ -23,7 +23,34 @@
   let subtitlesOff = false;
   const unpack = value => value?.sweetPlayback || value || {};
   const playbackData = r => ({...unpack(r?.customData), ...unpack(r?.media?.customData)});
-  const preference = t => t && (t.name || t.lang) ? {name:t.name, lang:t.lang, assocLang:t.assocLang} : undefined;
+  const preference = t => t && (t.name || t.lang || t.attrs?.['STABLE-RENDITION-ID']) ? {
+    name:t.name, lang:t.lang, assocLang:t.assocLang, characteristics:t.characteristics,
+    forced:t.forced, channels:t.channels, stableId:t.attrs?.['STABLE-RENDITION-ID'],
+  } : undefined;
+  const textKey = value => String(value || '').trim().toLowerCase();
+  function matchingRendition(list, wanted) {
+    if (!wanted || !Array.isArray(list)) return -1;
+    const candidates = list.map((track, id) => ({track, id}));
+    const unique = rows => rows.length === 1 ? rows[0].id : -1;
+    if (wanted.stableId) {
+      const stable = unique(candidates.filter(({track}) => track.attrs?.['STABLE-RENDITION-ID'] === wanted.stableId));
+      if (stable >= 0) return stable;
+    }
+    const role = t => textKey(t.characteristics).split(',').map(s => s.trim()).sort().join(',');
+    const compatible = candidates.filter(({track}) => (!wanted.lang || textKey(track.lang) === textKey(wanted.lang)) &&
+      textKey(track.assocLang) === textKey(wanted.assocLang) && role(track) === role(wanted) &&
+      Boolean(track.forced) === Boolean(wanted.forced));
+    const named = compatible.filter(({track}) => wanted.name && textKey(track.name) === textKey(wanted.name));
+    const sameName = unique(named);
+    if (sameName >= 0) return sameName;
+    const pool = named.length ? named : compatible;
+    if (!wanted.lang && !named.length) return -1;
+    if (wanted.channels) {
+      const byChannels = unique(pool.filter(({track}) => track.channels === wanted.channels));
+      if (byChannels >= 0) return byChannels;
+    }
+    return unique(pool);
+  }
   const badge = document.querySelector('#receiver-build');
   const trace = [];
   function record(label) {
@@ -33,7 +60,7 @@
   let startupTimer, stage, startupHint;
   let qualityLimit = 'Auto', measuredSize = '', ladderInfo = '';
   function drawBadge() {
-    if (badge) badge.textContent = 'hls.js 1.6.13 · all streams test 31' +
+    if (badge) badge.textContent = 'hls.js 1.6.13 · all streams test 32' +
       (stage ? ' · ' + stage : '') + (measuredSize ? ' · ' + qualityLimit + ' → ' + measuredSize : '') +
       (ladderInfo ? ' · ' + ladderInfo : '');
   }
@@ -108,11 +135,18 @@
       && lastBandwidthSample && Date.now() - lastBandwidthSample.time < 30000
       ? lastBandwidthSample.bps : null;
     lastBandwidthSample = null;
-    replacementTracks = engine && after.contentKey && after.contentKey === before.contentKey
-      && (before.maxHeight !== after.maxHeight || after.qualityReplacement === true) ? {
-        audio:preference(engine.audioTracks?.[engine.audioTrack]),
-        subtitle:!subtitlesOff && preference(engine.subtitleTracks?.[engine.subtitleTrack]), off:subtitlesOff || engine.subtitleTrack === -1,
-      } : null;
+    const sameContent = engine && after.contentKey && after.contentKey === before.contentKey;
+    // A replacement may carry sender indices from the previous manifest. Preserve
+    // the actual selection, but do not override an explicitly changed choice.
+    const unchanged = (key,id) => after[key] == null || after[key] === before[key] || after[key] === id;
+    const keepAudio = sameContent && unchanged('selectedAudioId',engine.audioTrack) &&
+      (!after.selectedAudioName || after.selectedAudioName === before.selectedAudioName);
+    const keepText = sameContent && unchanged('selectedSubtitleId',engine.subtitleTrack) && after.selectedSubtitleId !== -1;
+    replacementTracks = sameContent ? {
+      audio:keepAudio && preference(engine.audioTracks?.[engine.audioTrack]),
+      subtitle:keepText && !subtitlesOff && preference(engine.subtitleTracks?.[engine.subtitleTrack]),
+      off:after.selectedSubtitleId === -1 || (keepText && (subtitlesOff || (!loading && engine.subtitleTrack === -1))),
+    } : null;
     clear();
     loading = true;
     mark('LOAD');
@@ -232,6 +266,18 @@
         ...(replacementTracks?.subtitle && {subtitlePreference:replacementTracks.subtitle}),
       });
       engine = hls;
+      let groupUpdateQueued = false;
+      const groupChanged = () => {
+        if (engine !== hls || loading || groupUpdateQueued) return;
+        groupUpdateQueued = true;
+        Promise.resolve().then(() => {
+          groupUpdateQueued = false;
+          if (engine === hls && !loading) emit('SWEET_TRACKS_UPDATED');
+        });
+      };
+      for (const event of [Hls.Events.AUDIO_TRACKS_UPDATED, Hls.Events.SUBTITLE_TRACKS_UPDATED]) {
+        if (event) hls.on(event, groupChanged);
+      }
       hls.on(Hls.Events.AUDIO_TRACK_SWITCHED, (_, {id}) => {
         if (engine === hls) record('AUDIO_SWITCHED:' + id);
       });
@@ -338,9 +384,14 @@
     if (subtitlesOff) engine.subtitleTrack = -1;
     reportDuration();
     if (current?.autoplay === false) { finishStartup(); mark('PAUSED'); }
-    const find = (list,p) => p ? list?.findIndex(t => t.name === p.name && t.lang === p.lang) : -1;
-    emit('PLAYER_LOAD_COMPLETE', {matchedAudio:find(engine.audioTracks,replacementTracks?.audio),
-      matchedSubtitle:find(engine.subtitleTracks,replacementTracks?.subtitle), off:replacementTracks?.off});
+    const audioMatch = matchingRendition(engine.audioTracks, replacementTracks?.audio);
+    emit('PLAYER_LOAD_COMPLETE', {
+      replaceAudioId:Boolean(replacementTracks?.audio),
+      matchedAudio:audioMatch >= 0 ? audioMatch : replacementTracks?.audio ? engine.audioTrack : -1,
+      replaceSubtitleId:Boolean(replacementTracks?.subtitle),
+      matchedSubtitle:matchingRendition(engine.subtitleTracks, replacementTracks?.subtitle),
+      off:replacementTracks?.off,
+    });
   });
   video.addEventListener('playing', () => { if (engine) { finishStartup(); mark(''); } });
   video.addEventListener('error', () => {
@@ -351,7 +402,12 @@
   }
   video.addEventListener('waiting', () => { if (engine) emit('BUFFERING',{isBuffering:true}); });
   video.addEventListener('canplay', () => { if (engine) emit('BUFFERING',{isBuffering:false}); });
-  video.addEventListener('ended', () => { if (engine) emit('MEDIA_FINISHED',{endedReason:'END_OF_STREAM',currentMediaTime:video.currentTime}); });
+  video.addEventListener('ended', () => {
+    // The element is reused: a queued event for A must not finish a loading B.
+    if (engine && !loading && video.ended) emit('MEDIA_FINISHED', {
+      endedReason:'END_OF_STREAM', currentMediaTime:video.currentTime, confirmedElementEnd:true,
+    });
+  });
   const defaultStop = media.onStop.bind(media);
   const defaultSeek = media.onSeek?.bind(media);
   if (defaultSeek) media.onSeek = event => {
@@ -359,7 +415,7 @@
     if (engine && Number.isFinite(event.data?.currentTime))
       emit('REQUEST_SEEK', {requestData:event.data});
   };
-  media.onStop = event => { clear(); defaultStop(event); emit('REQUEST_STOP'); };
+  media.onStop = event => { clear(); defaultStop(event); emit('REQUEST_STOP',{confirmedTransportStop:true}); };
   const manager = {
     isLoadingTracks: () => loading,
     // Playback is configured in media.onLoad; never call the CAF/Shaka hook.
@@ -378,7 +434,7 @@
       const bus = transport.getCastMessageBus(ns, sdk.CastMessageBus.MessageType.JSON);
       buses.set(ns, bus); bus.onMessage = event => {
         if (event.data?.type === 'movie-test-trace-read') {
-          bus.send(event.senderId, {type:'movie-test-trace', build:31, trace:trace.slice()});
+          bus.send(event.senderId, {type:'movie-test-trace', build:32, trace:trace.slice()});
         } else fn(event);
       };
     },
@@ -388,7 +444,7 @@
   window.cast.framework = {
     CastReceiverContext:{getInstance:() => context}, CastReceiverOptions:class {},
     system:{MessageType:{JSON:'JSON'}}, events:{
-      EventType:keys('ERROR PLAYER_LOAD_COMPLETE REQUEST_STOP BUFFERING MEDIA_FINISHED MEDIA_STATUS PAUSE PLAYING TIME_UPDATE REQUEST_SEEK'),
+      EventType:keys('ERROR PLAYER_LOAD_COMPLETE REQUEST_STOP BUFFERING MEDIA_FINISHED MEDIA_STATUS PAUSE PLAYING TIME_UPDATE REQUEST_SEEK SWEET_TRACKS_UPDATED'),
       EndedReason:{END_OF_STREAM:'END_OF_STREAM'},
     }, messages:{
       MessageType:keys('LOAD EDIT_TRACKS_INFO SET_PLAYBACK_RATE'), PlayerState:keys('IDLE BUFFERING PLAYING PAUSED'),

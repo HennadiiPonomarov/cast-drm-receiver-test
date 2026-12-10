@@ -13,6 +13,8 @@ const SEEK_PREVIEW_HEIGHT = 117;
 const LOADER_DELAY_MS = 2000;
 const IDLE_MIN_VISIBLE_MS = 1800;
 const SEEK_COMMIT_DELAY_MS = 2500;
+// The existing web sender expires a remote preview after 1500 ms.
+const SENDER_SEEK_PREVIEW_REFRESH_MS = 1000;
 const SEEK_SETTLE_TIMEOUT_MS = 3500;
 const PRESENTATION_START_TERMINAL_GUARD_MS = 4000;
 const PLAYING_TERMINAL_GUARD_MS = 1000;
@@ -120,6 +122,8 @@ let menuSelection = 0;
 let menuFocusArea = 'list';
 let menuReturnControl = 'audio';
 let pendingControlAfterLoad = null;
+let receiverQualitySwitch = null; // independent of restoring focus when PLAYING
+const QUALITY_MANUAL_RETRY_MS = 5000;
 let showControlsOnNextPlayback = false;
 let presentationTerminalGuardUntil = 0;
 let audioTrackCatalog = [];
@@ -128,6 +132,7 @@ let pendingSeek = null;
 let previewSeekPosition = null;
 let seekRepeatCount = 0;
 let seekCommitTimer = null;
+let senderSeekPreviewTimer = null;
 let seekSettleTimer = null;
 let seekResetTimer = null;
 let seekPreviewFrame = null;
@@ -2343,6 +2348,7 @@ function applySenderSubtitleStyle(message) {
 }
 
 let lastReportedAudioId = -1;
+let lastTrackCatalogSignature = '';
 let nextAudioPoll = 0;
 function confirmedAudioId() {
   try {
@@ -2639,9 +2645,6 @@ function restorePendingControlAfterLoad(force = false) {
   const pending = pendingControlAfterLoad;
   pendingControlAfterLoad = null;
   showControlsOnNextPlayback = false;
-  if (pending.control === 'quality' && currentPresentation) {
-    currentPresentation.maxHeight = normalizedMaxHeight(pending.maxHeight);
-  }
   showPause(true);
   const control = controlElementFor(pending.control);
   setControlsFocus(
@@ -2724,6 +2727,84 @@ function notifyTrackSelection(requestedSelection = null) {
   });
 }
 
+function requestReceiverQuality(height) {
+  const p = currentPresentation;
+  if (!p?.qualityOptions?.some(option => option.maxHeight === height)) return;
+  const now = Date.now();
+  const active = receiverQualitySwitch;
+  if (active && now <= active.expiresAt && active.contentKey === p.contentKey
+      && (active.retryAfter == null || now < active.retryAfter)) {
+    // The sender discards a second request while preparing the first LOAD. If
+    // it ignores the request/ack, only a new manual press may retry (no loop).
+    active.latestHeight = height;
+    return;
+  }
+  if (active && pendingControlAfterLoad === active) pendingControlAfterLoad = null;
+  receiverQualitySwitch = null;
+  if (height === p.maxHeight) return;
+  rememberTrackTimeline();
+  const tracks = activeTrackSelection();
+  receiverQualitySwitch = pendingControlAfterLoad = {
+    control: 'quality', contentKey: p.contentKey, originLoadId: p.loadId,
+    maxHeight: height, latestHeight: height, previousHeight: p.maxHeight,
+    failedLoads: 0, timeline: heldTrackTimeline(), loadObserved: false,
+    expiresAt: now + 60000, retryAfter: now + QUALITY_MANUAL_RETRY_MS,
+  };
+  sendReceiverMessage({
+    type: 'quality-request', contentKey: p.contentKey, loadId: p.loadId,
+    maxHeight: height, positionMs: Math.round(playerManager.getCurrentTimeSec() * 1000),
+    audioId: tracks.audioId, subtitleId: tracks.subtitleId,
+  });
+}
+
+function observeReceiverQualityLoad(data) {
+  const tx = receiverQualitySwitch;
+  if (!tx) return;
+  const p = currentPresentation;
+  const matches = Date.now() <= tx.expiresAt && tx.contentKey === p.contentKey && data.maxHeight === tx.maxHeight;
+  if (!matches || data.qualityReplacement !== true
+      || !Number.isFinite(p.loadId) || p.loadId === tx.originLoadId) {
+    // A new title, an ordinary same-title restart, or a legacy untagged LOAD
+    // must not inherit a queued choice from the previous request.
+    receiverQualitySwitch = null;
+    if (pendingControlAfterLoad === tx && !(matches && data.qualityReplacement === undefined)) pendingControlAfterLoad = null;
+    return;
+  }
+  tx.targetLoadId = p.loadId;
+  tx.retryAfter = null; // a real matching LOAD is in flight
+  tx.ready = false;
+  tx.resent = false;
+  p.maxHeight = tx.previousHeight;
+}
+
+function confirmLocalQualityLoad() {
+  const tx = receiverQualitySwitch;
+  if (!tx || tx.ready || !Number.isFinite(tx.targetLoadId) || tx.targetLoadId !== currentPresentation?.loadId) return;
+  tx.ready = true;
+  tx.retryAfter = Date.now() + QUALITY_MANUAL_RETRY_MS;
+  currentPresentation.maxHeight = tx.maxHeight;
+  updateControlLabels();
+  if (isOptionsVisible() && menuSection === 'quality') renderOptions();
+}
+
+function acknowledgeReceiverQuality(message) {
+  const tx = receiverQualitySwitch;
+  if (!tx?.ready || Date.now() > tx.expiresAt || !currentPresentation
+      || tx.contentKey !== message.contentKey || tx.contentKey !== currentPresentation.contentKey
+      || tx.targetLoadId !== message.loadId || currentPresentation.loadId !== message.loadId
+      || message.maxHeight !== tx.maxHeight || playbackHasError || playbackEnded) return;
+  receiverQualitySwitch = null;
+  if (pendingControlAfterLoad === tx) restorePendingControlAfterLoad(true);
+  if (tx.latestHeight !== tx.maxHeight) requestReceiverQuality(tx.latestHeight);
+}
+
+function resendReceiverQualityComplete() {
+  const tx = receiverQualitySwitch;
+  if (!tx?.ready || tx.resent || Date.now() > tx.expiresAt || tx.targetLoadId !== currentPresentation?.loadId) return;
+  tx.resent = true;
+  sendReceiverMessage({ type: 'load-complete', contentKey: tx.contentKey, loadId: tx.targetLoadId });
+}
+
 function applySelectedOption() {
   const item = optionItems()[menuSelection];
   if (!isSelectableOption(item)) {
@@ -2774,32 +2855,8 @@ function applySelectedOption() {
     showSubtitleStyleOptions();
     return;
   } else if (item.kind === 'quality') {
-    rememberTrackTimeline();
-    const tracks = activeTrackSelection();
-    const request = {
-      type: 'quality-request',
-      contentKey: currentPresentation?.contentKey || '',
-      loadId: currentPresentation?.loadId ?? null,
-      maxHeight: item.id,
-      positionMs: Math.round(playerManager.getCurrentTimeSec() * 1000),
-      audioId: tracks.audioId,
-      subtitleId: tracks.subtitleId,
-    };
-    currentPresentation.maxHeight = item.id;
-    currentPresentation.selectedAudioId = tracks.audioId;
-    currentPresentation.selectedSubtitleId = tracks.subtitleId;
-    updateControlLabels();
-    pendingControlAfterLoad = {
-      control: 'quality',
-      contentKey: currentPresentation.contentKey,
-      failedLoads: 0,
-      timeline: heldTrackTimeline(),
-      maxHeight: item.id,
-      loadObserved: false,
-      expiresAt: Date.now() + 60000,
-    };
+    requestReceiverQuality(item.id);
     closeOptionsAndRestoreFocus('quality');
-    sendReceiverMessage(request);
     return;
   }
   if (returnControl) {
@@ -3226,6 +3283,7 @@ function resetPresentationLayers(keepQualityBar = false) {
     seekPreviewFrame = null;
   }
   seekCommitTimer = clearTimer(seekCommitTimer);
+  senderSeekPreviewTimer = clearTimer(senderSeekPreviewTimer);
   seekSettleTimer = clearTimer(seekSettleTimer);
   seekResetTimer = clearTimer(seekResetTimer);
   cancelSubtitleStyleRestore();
@@ -3331,6 +3389,7 @@ function showIdle() {
 }
 
 function enterStoppedState() {
+  receiverQualitySwitch = null;
   pendingThumbnailPlaylist = '';
   ++thumbnailRequestId;
   playbackStopped = true;
@@ -3449,9 +3508,9 @@ function toTrackPayload(track) {
   };
 }
 
-function sendTrackCatalog() {
+function sendTrackCatalog(onlyIfChanged = false) {
   try {
-    if (isReplacementLoadActive() && playerManager.isLoadingTracks?.()) return;
+    if (!currentPresentation || playerManager.isLoadingTracks?.()) return;
     audioTrackCatalog = playerManager.getAudioTracksManager().getTracks();
     subtitleTrackCatalog = playerManager.getTextTracksManager().getTracks();
     const audioTracks = audioTrackCatalog.map(toTrackPayload);
@@ -3467,6 +3526,9 @@ function sendTrackCatalog() {
             track => sameTrackId(track.trackId, requestedSubtitleId))
         ? requestedSubtitleId
         : -1);
+    const signature = JSON.stringify([controlsGeneration, audioTracks, subtitleTracks, reportedAudioId, reportedSubtitleId]);
+    if (onlyIfChanged && signature === lastTrackCatalogSignature) return;
+    lastTrackCatalogSignature = signature;
     updateControlAvailability();
     updateControlLabels();
     if (isOptionsVisible()
@@ -3643,7 +3705,9 @@ function applyQualityCatalog(message) {
   currentPresentation.qualityOptions = qualityOptions;
   // The old load may still publish its Auto selection while the sender is
   // preparing the requested replacement. Keep its catalog, not its selection.
-  if (hasOwn(message, 'maxHeight') && !(pendingControlAfterLoad?.control === 'quality'
+  const awaitingLocalLoad = receiverQualitySwitch && !receiverQualitySwitch.ready
+    && receiverQualitySwitch.targetLoadId === currentPresentation.loadId;
+  if (hasOwn(message, 'maxHeight') && !awaitingLocalLoad && !(pendingControlAfterLoad?.control === 'quality'
       && Date.now() <= pendingControlAfterLoad.expiresAt)) {
     currentPresentation.maxHeight = normalizedMaxHeight(message.maxHeight);
   }
@@ -3811,6 +3875,28 @@ function seekStepSeconds() {
   return accelerated;
 }
 
+function relayPendingRemoteSeek() {
+  senderSeekPreviewTimer = clearTimer(senderSeekPreviewTimer);
+  if (seekCommitTimer === null || !currentPresentation || !Number.isFinite(pendingSeek)) return;
+  sendReceiverMessage({
+    type: 'receiver-seek-preview', contentKey: currentPresentation.contentKey,
+    loadId: currentPresentation.loadId, positionMs: Math.round(pendingSeek * 1000),
+  });
+  senderSeekPreviewTimer = setTimeout(relayPendingRemoteSeek, SENDER_SEEK_PREVIEW_REFRESH_MS);
+}
+
+function cancelSupersededRemoteSeek() {
+  if (pendingSeek === null && seekCommitTimer === null && seekSettleTimer === null) return;
+  seekCommitTimer = clearTimer(seekCommitTimer);
+  senderSeekPreviewTimer = clearTimer(senderSeekPreviewTimer);
+  seekSettleTimer = clearTimer(seekSettleTimer);
+  seekResetTimer = clearTimer(seekResetTimer);
+  seekRepeatCount = 0;
+  pendingSeek = null;
+  hideSeekPreview(); // also cancels a preview frame queued by the old gesture
+  scrubPause.finish('remote');
+}
+
 function previewRemoteSeek(direction) {
   const range = receiverSeekWindow();
   if (!range) {
@@ -3829,16 +3915,14 @@ function previewRemoteSeek(direction) {
     seekPreviewFrame = requestAnimationFrame(() => {
       seekPreviewFrame = null;
       showSeekPreview(pendingSeek, false, range);
-      if (Number.isFinite(pendingSeek)) sendReceiverMessage({
-        type:'receiver-seek-preview', contentKey:currentPresentation.contentKey,
-        loadId:currentPresentation.loadId, positionMs:Math.round(pendingSeek * 1000),
-      });
+      relayPendingRemoteSeek();
     });
   }
   seekCommitTimer = clearTimer(seekCommitTimer);
   seekCommitTimer = setTimeout(() => {
     const target = pendingSeek;
     seekCommitTimer = null;
+    senderSeekPreviewTimer = clearTimer(senderSeekPreviewTimer);
     const latest = receiverSeekWindow();
     if (latest && Number.isFinite(target)) {
       playerManager.seek(Math.max(latest.start, Math.min(latest.end, target)));
@@ -3859,8 +3943,9 @@ function previewRemoteSeek(direction) {
 }
 
 function togglePlayback() {
+  const wasPaused = scrubPause.buttonPaused();
   scrubPause.reset();
-  if (isPlaybackPaused()) {
+  if (wasPaused) {
     playbackPaused = false;
     playerManager.play();
   } else {
@@ -3988,6 +4073,15 @@ function handleReceiverKey(event) {
     consumeRemoteKey(event);
     return;
   }
+  // OK opens controls/selects one option; a held press must not activate
+  // the *new* focus on its repeats. Transport seek buttons still accelerate.
+  if (event.repeat && (enter || playPause) && !(enter && controlsAreVisible()
+      && !isOptionsVisible() && controlsFocusArea === 'actions'
+      && ['rewind', 'forward'].includes(focusedControlName()))) {
+    handledNavigationKeys.add(physicalKey(event));
+    consumeRemoteKey(event);
+    return;
+  }
   if (back && !isOptionsVisible() && !controlsAreVisible()) {
     // The first Back hides custom controls. A subsequent Back must leave the
     // receiver instead of trapping the user in the Cast application.
@@ -4110,8 +4204,7 @@ function handleReceiverKey(event) {
       showPause(true);
     }
   } else if (enter) {
-    // Holding OK on a TV remote must not run through all settings.
-    if (!event.repeat || !['speed', 'picture'].includes(focusedControlName())) activateFocusedControl();
+    activateFocusedControl();
   }
 }
 
@@ -4207,6 +4300,7 @@ playerManager.setMessageInterceptor(cast.framework.messages.MessageType.LOAD, lo
   playbackPaused = loadRequest.autoplay === false;
   showControlsOnNextPlayback = true;
   currentPresentation = presentationFor(media, customData);
+  observeReceiverQualityLoad(customData);
   if (customData.subtitleAppearance) applySenderSubtitleStyle(customData.subtitleAppearance);
   if (!currentPresentation.isLive && (currentPresentation.isSeries || currentPresentation.isRecording)
       && media?.customData && typeof media.customData === 'object' && !Array.isArray(media.customData)) {
@@ -4419,6 +4513,7 @@ playerManager.addEventListener(cast.framework.events.EventType.ERROR, event => {
     || 'unknown';
   const details = getErrorDetails(event);
   console.error('[SWEET Receiver] Playback error', event);
+  receiverQualitySwitch = null; // a sender retry must not replay old button presses
   playbackHasError = true;
   playbackEnded = false;
   if (isReplacementLoadActive()
@@ -4438,15 +4533,19 @@ playerManager.addEventListener(cast.framework.events.EventType.ERROR, event => {
   });
 });
 
+if (cast.framework.events.EventType.SWEET_TRACKS_UPDATED) {
+  playerManager.addEventListener(cast.framework.events.EventType.SWEET_TRACKS_UPDATED, () => sendTrackCatalog(true));
+}
 playerManager.addEventListener(cast.framework.events.EventType.PLAYER_LOAD_COMPLETE, event => {
-  if (currentPresentation && event?.matchedAudio >= 0) {
-    currentPresentation.selectedAudioId = event.matchedAudio;
+  confirmLocalQualityLoad();
+  if (currentPresentation && event?.replaceAudioId) {
+    currentPresentation.selectedAudioId = receiverCore.trackIdOrNone(event.matchedAudio);
     currentPresentation.initialAudioName = '';
   }
-  if (currentPresentation && (event?.off || event?.matchedSubtitle >= 0)) {
-    currentPresentation.selectedSubtitleId = event.off ? -1 : event.matchedSubtitle;
+  if (currentPresentation && (event?.off || event?.replaceSubtitleId)) {
+    currentPresentation.selectedSubtitleId = event.off ? -1 : receiverCore.trackIdOrNone(event.matchedSubtitle);
   }
-  if (event?.matchedAudio >= 0 || event?.off || event?.matchedSubtitle >= 0) restoreRequestedTrackSelection();
+  if (event?.replaceAudioId || event?.off || event?.replaceSubtitleId) restoreRequestedTrackSelection();
   observeReceiverVideo(receiverVideo());
   applyReceiverPictureMode();
   applyRequestedPlaybackRate();
@@ -4480,6 +4579,11 @@ playerManager.addEventListener(cast.framework.events.EventType.PLAYER_LOAD_COMPL
 
 function handleMediaFinished(event) {
   // MediaFinishedEvent itself contains no session or media identity.
+  // The hls.js adapter can separately confirm the *current* element ended.
+  if (event.confirmedElementEnd && currentPresentation && !playbackHasError && !playbackStopped) {
+    finishPresentation(event.endedReason, event.currentMediaTime);
+    return;
+  }
   if (isReplacementLoadActive()) return;
   if (isPresentationStartTerminalEvent()) {
     if (currentPresentation?.terminalStatus && event.endedReason === cast.framework.events.EndedReason.END_OF_STREAM) {
@@ -4544,8 +4648,8 @@ function finishPresentation(endedReason, eventTime) {
   enterStoppedState();
 }
 
-playerManager.addEventListener(cast.framework.events.EventType.REQUEST_STOP, () => {
-  if (isReplacementLoadActive() || isPresentationStartTerminalEvent()) {
+playerManager.addEventListener(cast.framework.events.EventType.REQUEST_STOP, event => {
+  if (!event?.confirmedTransportStop && (isReplacementLoadActive() || isPresentationStartTerminalEvent())) {
     return;
   }
   enterStoppedState();
@@ -4663,6 +4767,7 @@ playerManager.addEventListener(cast.framework.events.EventType.REQUEST_SEEK, eve
   trackSwitchTimeline = null;
   const position = event.requestData?.currentTime;
   if (usesCustomControls() && Number.isFinite(position)) {
+    cancelSupersededRemoteSeek();
     if (scrubHoldTimer !== null) senderSeekObserved = true;
     if (scrubReleaseTimer !== null) {
       scrubReleaseTimer = clearTimer(scrubReleaseTimer);
@@ -4679,6 +4784,9 @@ context.addCustomMessageListener(TRACKS_CHANNEL, event => {
     if (message?.type === 'request-tracks') {
       sendTrackCatalog();
       reportPlaybackRate();
+      // loadMedia can resolve on the sender after our first load-complete was
+      // broadcast. It requests tracks after installing the new active load.
+      resendReceiverQualityComplete();
     } else if (!messageMatchesCurrentContent(message)) {
       return;
     } else if (message?.type === 'set-ui-language') {
@@ -4700,11 +4808,8 @@ context.addCustomMessageListener(TRACKS_CHANNEL, event => {
       applySenderSubtitleStyle(message);
     } else if (message?.type === 'quality-catalog') {
       applyQualityCatalog(message);
-    } else if (message?.type === 'quality-applied' && pendingControlAfterLoad
-        && message.contentKey === currentPresentation?.contentKey
-        && message.loadId === currentPresentation?.loadId) {
-      pendingControlAfterLoad.loadObserved = true;
-      restorePendingControlAfterLoad(true);
+    } else if (message?.type === 'quality-applied') {
+      acknowledgeReceiverQuality(message);
     } else if (message?.type === 'scrub-hold' && usesCustomControls()) {
       const wasHeld = scrubHoldTimer !== null;
       scrubHoldTimer = clearTimer(scrubHoldTimer);
@@ -4713,6 +4818,9 @@ context.addCustomMessageListener(TRACKS_CHANNEL, event => {
           scrubReleaseTimer = clearTimer(scrubReleaseTimer);
           senderSeekObserved = false;
           scrubPause.begin('pointer');
+          // Transfer pause ownership first: taking over a TV seek must not
+          // briefly resume the video while the sender is still dragging.
+          cancelSupersededRemoteSeek();
         }
         seekPreviewTimer = clearTimer(seekPreviewTimer);
         // Renewed even for a stationary pointer. Recover if the sender disappears.
