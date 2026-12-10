@@ -2084,6 +2084,11 @@ function showPause(autoHide = false) {
     return;
   }
   const wasVisible = controlsAreVisible();
+  if (idleElement && !idleElement.hidden) {
+    hideIdle({immediate: true});
+    // Removing "visible" still paints the splash during its fade-out.
+    idleElement.hidden = true;
+  }
   hideTransition();
   updatePausePresentation();
   updateControlAvailability();
@@ -3241,6 +3246,7 @@ function showIdle() {
     // Do not add the visible state in the same render frame as receiver start.
     // CAF otherwise paints the logo at full opacity and skips the fade-in.
     idleElement.classList.remove('visible');
+    idleElement.hidden = false;
     void idleElement.offsetWidth;
     idleRevealFrame = requestAnimationFrame(() => {
       idleRevealFrame = requestAnimationFrame(() => {
