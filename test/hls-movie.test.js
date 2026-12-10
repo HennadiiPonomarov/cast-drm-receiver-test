@@ -27,11 +27,12 @@ test('movie receiver handles Cast LOAD with Widevine, bookmark and clear replace
     destroy() { this.destroyed = true; }
   }
   const cast = {receiver:{CastReceiverManager:{getInstance: () => ({})}, MediaManager}};
+  const receiverWindow = {Hls, cast, addEventListener() {}};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../experiments/hls-movie/runtime.js'), 'utf8'), {
     Hls, setTimeout: fn => { timeout = fn; return 1; }, clearTimeout: () => { timeout = null; },
     AbortController, moviePlaylistFacts: () => 'WV:KEYID_NO',
     movieRepairPlaylist: async source => { repairs++; return source + '-prepared'; },
-    window:{Hls, cast, addEventListener() {}}, document:{querySelector: () => host, createElement: () => video},
+    window:receiverWindow, document:{querySelector: () => host, createElement: () => video},
   });
   assert.deepEqual(surfaces, [video]);
   assert.equal(video.controls, false);
@@ -46,6 +47,24 @@ test('movie receiver handles Cast LOAD with Widevine, bookmark and clear replace
   cast.framework.CastReceiverContext.getInstance().getPlayerManager().setMessageInterceptor('LOAD', r => r);
   const load = (data, currentTime = 32, streamType = 'BUFFERED') => media.onLoad({data:{currentTime, media:{streamType,contentUrl:'https://example.test/movie.m3u8',
     customData:{sweetPlayback:{manifestType:'HLS', contentKind:'movie', ...data}}}}});
+  const startupFailures = [];
+  cast.framework.CastReceiverContext.getInstance().getPlayerManager().addEventListener('ERROR', e => startupFailures.push(e.reason));
+  for (const [module, expected] of [
+    [undefined, 'HLS_LIBRARY_UNAVAILABLE'],
+    [{}, 'HLS_LIBRARY_UNAVAILABLE'],
+    [{isSupported: () => false}, 'HLS_NOT_SUPPORTED'],
+    [{isSupported: () => { throw new Error('test-only probe failure'); }}, 'HLS_SUPPORT_CHECK_FAILED'],
+  ]) {
+    receiverWindow.Hls = module;
+    failure = null;
+    assert.doesNotThrow(() => load({}));
+    assert.equal(failure, expected);
+    assert.deepEqual(startupFailures.splice(0), [expected]);
+    assert.equal(timeout == null, true);
+    assert.equal(player, undefined);
+  }
+  receiverWindow.Hls = Hls;
+  failure = null;
   load({licenseUrl:'https://example.test/license'});
   const protectedPlayer = player;
   assert.equal(player.config.drmSystems['com.widevine.alpha'].licenseUrl, 'https://example.test/license');

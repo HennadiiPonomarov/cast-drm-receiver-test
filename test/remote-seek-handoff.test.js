@@ -171,3 +171,67 @@ test('Samsung numeric media codes are paired on keyup; Android or unknown raw 19
   f.env.usesCustomControls = () => false;
   assert.equal(down(event(415)), false); assert.equal(up(event(415)), false);
 });
+
+test('raw Android TV transport codes preserve absolute commands, seek direction and key releases', () => {
+  const f = fixture();
+  // Use an explicit platform signal even if the device's UA is generic.
+  f.env.navigator = {userAgent: 'CrKey', userAgentData: {platform: 'Android'}};
+  const press = (keyCode, repeat = false) => {
+    const e = {key: 'Unidentified', code: 'Unidentified', keyCode, repeat};
+    f.env.handleReceiverKey(e); assert.equal(e.handled, true);
+  };
+  const release = keyCode => {
+    const e = {key: 'Unidentified', keyCode};
+    f.env.handleReceiverKeyUp(e); assert.equal(e.handled, true);
+  };
+  press(85); press(85, true); release(85); assert.equal(f.state().paused, true);
+  press(126); release(126); press(126); release(126); assert.equal(f.state().paused, false);
+  press(127); release(127); press(127); release(127); assert.equal(f.state().paused, true);
+  assert.deepEqual(f.transport, ['pause', 'play', 'pause']);
+  press(89); release(89); f.tick(3000); assert.deepEqual(f.seeks, [90]);
+  // Let the prior settle window expire in this harness without media-time ticks.
+  f.tick(3500);
+  press(90); release(90); f.tick(3000); assert.deepEqual(f.seeks, [90, 120]);
+  let stops = 0; f.env.stopPlaybackFromRemote = () => { stops++; };
+  press(86); press(86, true); release(86); assert.equal(stops, 1);
+});
+
+test('desktop letters, function keys, modifiers, IME and unclassified Cast/CEC codes are not remote commands', () => {
+  for (const ua of ['Android TV', 'Chromecast CrKey', 'Desktop']) {
+    const f = fixture(); f.env.navigator.userAgent = ua;
+    f.env.stopPlaybackFromRemote = () => assert.fail('an ordinary V must not stop the receiver');
+    let active = false; f.env.showPause = () => { active = true; };
+    const cases = [
+      ...['B','U','V','Y','Z'].map(c => ({key: c.toLowerCase(), code: 'Key' + c, keyCode: c.charCodeAt(0)})),
+      {key: 'F15', code: 'F15', keyCode: 126}, {key: 'F16', code: 'F16', keyCode: 127},
+      {key: 'Unidentified', code: 'KeyV', keyCode: 86},
+      {key: 'Unidentified', code: 'Unidentified', keyIdentifier: 'U+0056', keyCode: 86},
+      {keyCode: 86, ctrlKey: true}, {keyCode: 85, metaKey: true},
+      {keyCode: 89, isComposing: true}, {keyCode: 90, target: {isContentEditable: true}},
+    ];
+    if (ua !== 'Android TV') cases.push(...[66, 85, 86, 89, 90, 126, 127].map(keyCode => ({keyCode})));
+    for (const e of cases) {
+      f.env.handleReceiverKey(e); assert.notEqual(e.handled, true, JSON.stringify(e));
+      f.env.handleReceiverKeyUp(e); assert.notEqual(e.handled, true);
+    }
+    assert.equal(active, false); assert.deepEqual(f.transport, []); assert.deepEqual(f.seeks, []);
+  }
+});
+
+test('generic Cast accepts named CEC-derived actions when delivered; Android center/enter and D-pad remain available', () => {
+  const f = fixture(); f.env.navigator.userAgent = 'Chromecast CrKey';
+  f.key('MediaPause'); assert.equal(f.state().paused, true);
+  f.key('MediaFastForward'); f.tick(2600); assert.deepEqual(f.seeks, [150]);
+  for (const code of [23, 66]) {
+    const d = fixture(); d.env.navigator.userAgent = 'Android TV';
+    const key = () => { const e = {key: 'Unidentified', keyCode: code}; d.env.handleReceiverKey(e); assert.ok(e.handled); };
+    key(); assert.deepEqual(d.transport, []); key(); assert.deepEqual(d.transport, ['pause']);
+  }
+  const d = fixture(); d.env.navigator.userAgent = 'Android TV';
+  d.env.timelineIsFocusable = () => true;
+  for (const code of [19, 20, 21, 22]) {
+    d.env.controlsFocusArea = 'timeline';
+    const e = {key: 'Unidentified', keyCode: code}; d.env.handleReceiverKey(e); assert.ok(e.handled);
+  }
+  assert.ok(d.env.seekCommitTimer !== null); // left/right on the timeline still seek
+});

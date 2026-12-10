@@ -78,7 +78,7 @@
   let startupTimer, stage, startupHint;
   let qualityLimit = 'Auto', measuredSize = '', ladderInfo = '';
   function drawBadge() {
-    if (badge) badge.textContent = 'hls.js 1.6.13 · all streams test 33' +
+    if (badge) badge.textContent = 'hls.js 1.6.13 · all streams test 34' +
       (stage ? ' · ' + stage : '') + (measuredSize ? ' · ' + qualityLimit + ' → ' + measuredSize : '') +
       (ladderInfo ? ' · ' + ladderInfo : '');
   }
@@ -181,7 +181,15 @@
     const url = request.media.contentUrl || request.media.contentId;
     if (data.manifestType === 'DASH' || /dash\+xml/i.test(request.media.contentType || '') ||
         /\.mpd(?:[?#]|$)/i.test(url)) return fail('DASH_NOT_SUPPORTED');
-    if (!window.Hls?.isSupported()) return fail('HLS_NOT_SUPPORTED');
+    let supportError;
+    try {
+      const library = window.Hls;
+      if (typeof library?.isSupported !== 'function') supportError = 'HLS_LIBRARY_UNAVAILABLE';
+      else if (!library.isSupported()) supportError = 'HLS_NOT_SUPPORTED';
+    } catch (_) {
+      supportError = 'HLS_SUPPORT_CHECK_FAILED';
+    }
+    if (supportError) return fail(supportError);
     try {
       if (!data.licenseUrl && (data.protectionSystem === 'WIDEVINE' || data.drm?.type === 'DRM_WIDEVINE')) {
         return fail('WIDEVINE_LICENSE_MISSING');
@@ -453,7 +461,7 @@
       const bus = transport.getCastMessageBus(ns, sdk.CastMessageBus.MessageType.JSON);
       buses.set(ns, bus); bus.onMessage = event => {
         if (event.data?.type === 'movie-test-trace-read') {
-          bus.send(event.senderId, {type:'movie-test-trace', build:33, trace:trace.slice()});
+          bus.send(event.senderId, {type:'movie-test-trace', build:34, trace:trace.slice()});
         } else fn(event);
       };
     },

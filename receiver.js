@@ -3984,6 +3984,16 @@ function isBackKeyEvent(event) {
     || code === 10009;
 }
 
+function receiverRemoteKeyCodeName(event) {
+  return (event.code !== 'Unidentified' && event.code) || event.keyIdentifier || event.code || '';
+}
+
+function receiverRemoteKeyPlatform(code) {
+  if (![19, 66, 85, 86, 89, 90, 126, 127].includes(code)) return '';
+  const nav = globalThis.navigator;
+  return [nav?.userAgent, nav?.platform, nav?.userAgentData?.platform].filter(Boolean).join(' ');
+}
+
 function consumeRemoteKey(event) {
   event.preventDefault();
   event.stopPropagation();
@@ -3998,10 +4008,13 @@ const physicalKey = event => event.keyCode || event.which
 window.addEventListener('blur', () => handledNavigationKeys.clear());
 
 function handleReceiverKey(event) {
-  if (event.target?.id === 'sweet-harness-panel') return;
+  if (event.target?.id === 'sweet-harness-panel' || event.isComposing
+      || event.ctrlKey || event.altKey || event.metaKey || event.target?.isContentEditable
+      || event.target?.closest?.('input,textarea,select,[role="textbox"]')) return;
   const key = event.key || '';
-  const eventCode = event.code || event.keyIdentifier || '';
+  const eventCode = receiverRemoteKeyCodeName(event);
   const code = Number(event.keyCode || event.which || 0);
+  const platformHint = receiverRemoteKeyPlatform(code);
   // Chromecast built-in devices may expose either browser key codes or the
   // original Android TV DPAD codes.
   const left = key === 'ArrowLeft'
@@ -4034,16 +4047,13 @@ function handleReceiverKey(event) {
     || eventCode === 'NumpadEnter'
     || code === 13
     || code === 23
-    || code === 66
+    || (code === 66 && receiverCore.isRawAndroidRemoteKey(key, eventCode, platformHint))
     || code === 160;
   const back = isBackKeyEvent(event);
-  const nav = globalThis.navigator;
-  const platformHint = code === 19
-    ? [nav?.userAgent, nav?.platform, nav?.userAgentData?.platform].filter(Boolean).join(' ')
-    : '';
-  const playbackCommand = receiverCore.remotePlaybackCommand(key, eventCode, code, platformHint);
-  const stop = key === 'MediaStop' || code === 86 || code === 178 || code === 413;
-  const seekKey = receiverCore.remoteSeekDirection(key, eventCode, code);
+  const transport = receiverCore.remotePlaybackCommand(key, eventCode, code, platformHint);
+  const stop = transport === 'stop';
+  const playbackCommand = stop ? null : transport;
+  const seekKey = receiverCore.remoteSeekDirection(key, eventCode, code, platformHint);
   if (seekKey && usesCustomControls() && currentPresentation && !playbackStopped &&
       !playbackEnded && !playbackHasError && receiverSeekWindow()) {
     handledNavigationKeys.add(physicalKey(event));
@@ -4234,10 +4244,9 @@ function handleReceiverKeyUp(event) {
     consumeRemoteKey(event);
     suppressBackKeyUp = false;
   }
-  const key = event.key || '';
-  const code = event.keyCode;
-  const stop = key === 'MediaStop' || code === 86 || code === 178 || code === 413;
-  if (suppressStopKeyUp && stop) {
+  const code = Number(event.keyCode || event.which || 0);
+  if (suppressStopKeyUp && receiverCore.remotePlaybackCommand(event.key, receiverRemoteKeyCodeName(event),
+      code, receiverRemoteKeyPlatform(code)) === 'stop') {
     consumeRemoteKey(event);
     suppressStopKeyUp = false;
   }

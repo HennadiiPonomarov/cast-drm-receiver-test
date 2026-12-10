@@ -269,9 +269,20 @@
     return finite ? {start: 0, end: duration} : null;
   }
 
-  function remoteSeekDirection(key, eventCode, code) {
+  function isRawAndroidRemoteKey(key, eventCode, platform) {
+    // Native KeyEvent values collide with DOM letter and function-key codes.
+    // An identified DOM key always wins; "CrKey" alone says nothing about OS.
+    return /\bandroid\b/i.test(platform || '')
+      && [key, eventCode].every(name => !name || name === 'Unidentified');
+  }
+
+  function remoteSeekDirection(key, eventCode, code, platform = '') {
     if (key === 'MediaRewind' || eventCode === 'MediaRewind' || code === 412) return -1;
     if (key === 'MediaFastForward' || eventCode === 'MediaFastForward' || code === 417) return 1;
+    if (isRawAndroidRemoteKey(key, eventCode, platform)) {
+      if (code === 89) return -1;
+      if (code === 90) return 1;
+    }
     return 0;
   }
 
@@ -281,8 +292,15 @@
     if (names.includes('MediaPlayPause')) return 'toggle';
     if (names.includes('MediaPlay') || names.includes('Play')) return 'play';
     if (names.includes('MediaPause') || names.includes('Pause')) return 'pause';
+    if (names.includes('MediaStop') || code === 178 || code === 413) return 'stop';
     if (code === 179 || code === 10252) return 'toggle';
     if (code === 415) return 'play';
+    if (isRawAndroidRemoteKey(key, eventCode, platform)) {
+      if (code === 85) return 'toggle';
+      if (code === 86) return 'stop';
+      if (code === 126) return 'play';
+      if (code === 127) return 'pause';
+    }
     // Both Tizen and webOS document 19 as Pause; Android's raw DPAD_UP is
     // also 19. Never repurpose an unidentified Android/generic remote key.
     if (code === 19 && /\b(?:tizen|web[o0]s|netcast)\b/i.test(platform)
@@ -414,6 +432,7 @@
     imageTrackUrl, imagePlaylist,
     playbackSeekWindow,
     remoteSeekDirection,
+    isRawAndroidRemoteKey,
     remotePlaybackCommand,
     seekHasSettled,
     normalizePlaybackSettings,
