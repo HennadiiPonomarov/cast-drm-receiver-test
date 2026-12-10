@@ -16,6 +16,7 @@
   const keys = words => Object.fromEntries(words.split(' ').map(key => [key, key]));
   let engine = null, loading = false, current = null, style = {};
   let reportedDuration = 0;
+  let lastBandwidthSample = null;
   let replacementTracks = null;
   let subtitlesOff = false;
   const playbackData = r => r?.media?.customData?.sweetPlayback || r?.customData?.sweetPlayback || r?.media?.customData || {};
@@ -29,7 +30,7 @@
   let startupTimer, stage, startupHint;
   let qualityLimit = 'Auto', measuredSize = '';
   function drawBadge() {
-    if (badge) badge.textContent = 'hls.js 1.6.13 · all streams test 26' +
+    if (badge) badge.textContent = 'hls.js 1.6.13 · all streams test 27' +
       (stage ? ' · ' + stage : '') + (measuredSize ? ' · ' + qualityLimit + ' → ' + measuredSize : '');
   }
   function measureVideo() {
@@ -43,6 +44,7 @@
   }
   video.addEventListener('resize', measureVideo);
   video.addEventListener('playing', measureVideo);
+  video.addEventListener('timeupdate', measureVideo);
   const mark = value => {
     stage = value;
     record(value || 'PLAYING');
@@ -93,6 +95,10 @@
   }
   media.onLoad = event => {
     const before = playbackData(current), after = playbackData(event.data);
+    const warmEstimate = engine && after.contentKey && after.contentKey === before.contentKey
+      && lastBandwidthSample && Date.now() - lastBandwidthSample.time < 30000
+      ? lastBandwidthSample.bps : null;
+    lastBandwidthSample = null;
     replacementTracks = engine && after.contentKey && after.contentKey === before.contentKey
       && (before.maxHeight !== after.maxHeight || after.qualityReplacement === true) ? {
         audio:preference(engine.audioTracks?.[engine.audioTrack]),
@@ -185,10 +191,22 @@
       const startPosition = !live && Number.isFinite(request.currentTime) && request.currentTime >= 0
         ? request.currentTime : recording ? 0 : -1;
       const hls = new Hls({...drm, ...probe, startPosition,
+        ...(!(data.maxHeight > 0) && {startLevel:-1, testBandwidth:!warmEstimate,
+          ...(warmEstimate && {abrEwmaDefaultEstimate:warmEstimate})}),
         ...(replacementTracks?.audio && {audioPreference:replacementTracks.audio}),
         ...(replacementTracks?.subtitle && {subtitlePreference:replacementTracks.subtitle}),
       });
       engine = hls;
+      hls.on(Hls.Events.FRAG_BUFFERED, (_, {frag}) => {
+        if (engine !== hls || frag?.type !== 'main' || typeof frag.sn !== 'number') return;
+        const bps = frag.stats?.bwEstimate;
+        if (Number.isFinite(bps) && bps > 0) lastBandwidthSample = {bps, time:Date.now()};
+      });
+      hls.on(Hls.Events.LEVEL_SWITCHED, (_, {level}) => {
+        if (engine !== hls) return;
+        record('QUALITY:' + level + ':' + (hls.levels[level]?.height || 0) + 'p/' +
+          hls.levels.length + ':' + Math.round((hls.bandwidthEstimate || 0) / 1000) + 'kbps');
+      });
       subtitlesOff = data.selectedSubtitleId === -1 || replacementTracks?.off === true;
       if (subtitlesOff) hls.subtitleDisplay = false;
       emit('BUFFERING', {isBuffering:true});
@@ -318,7 +336,7 @@
       const bus = transport.getCastMessageBus(ns, sdk.CastMessageBus.MessageType.JSON);
       buses.set(ns, bus); bus.onMessage = event => {
         if (event.data?.type === 'movie-test-trace-read') {
-          bus.send(event.senderId, {type:'movie-test-trace', build:26, trace:trace.slice()});
+          bus.send(event.senderId, {type:'movie-test-trace', build:27, trace:trace.slice()});
         } else fn(event);
       };
     },

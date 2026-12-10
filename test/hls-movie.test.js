@@ -16,7 +16,8 @@ test('movie receiver handles Cast LOAD with Widevine, bookmark and clear replace
     sendLoadError(_, {code}) { failure = code; }
   }
   class Hls {
-    static Events = {MEDIA_ATTACHED: 'attached', ERROR:'error', MANIFEST_PARSED:'manifest'};
+    static Events = {MEDIA_ATTACHED: 'attached', ERROR:'error', MANIFEST_PARSED:'manifest',
+      FRAG_BUFFERED:'buffered', LEVEL_SWITCHED:'switched'};
     static isSupported() { return true; }
     constructor(config) { this.config = config; this.handlers = {}; player = this; }
     on(k, fn) { this.handlers[k] = fn; }
@@ -125,4 +126,14 @@ test('movie receiver handles Cast LOAD with Widevine, bookmark and clear replace
     assert.equal(player.startLevel,index);
     assert.equal(player.loadLevel,index);
   }
+  player.handlers.buffered(null,{frag:{type:'main',sn:1,stats:{bwEstimate:6800000}}});
+  load({contentKey:'film',maxHeight:-1});
+  assert.equal(player.config.startLevel,-1);
+  assert.equal(player.config.testBandwidth,false);
+  assert.equal(player.config.abrEwmaDefaultEstimate,6800000);
+  assert.equal(player.loadLevel,undefined);
+  player.handlers.buffered(null,{frag:{type:'main',sn:2,stats:{bwEstimate:9000000}}});
+  load({contentKey:'other-film',maxHeight:-1});
+  assert.equal(player.config.testBandwidth,true);
+  assert.equal(player.config.abrEwmaDefaultEstimate,undefined);
 });
