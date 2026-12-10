@@ -27,6 +27,27 @@ test('only a verified end of the current HLS load bypasses the stale-event guard
   assert.deepEqual(finished,[['END_OF_STREAM',101]]);
 });
 
+test('capture the final HLS position before Cast v2 clears the media element, without intercepting its event', () => {
+  const capture = [], bubble = [], calls = [];
+  const video = {ended: true, currentTime: 987,
+    addEventListener(type, fn, options) {
+      assert.equal(type, 'ended');
+      (options === true || options?.capture ? capture : bubble).push(fn);
+    }};
+  // The earlier SDK listener is at the same target, non-capturing. On the last
+  // queue item its normal reset clears src and calls load(), clearing the clock.
+  video.addEventListener('ended', () => {
+    calls.push('sdk reset');
+    video.ended = false;
+    video.currentTime = 0;
+  });
+  const c = {video, engine: {}, loading: false, emit(type, e) { calls.push([type, e.currentMediaTime]); }};
+  vm.runInNewContext(runtime.slice(runtime.indexOf("video.addEventListener('ended'"),
+    runtime.indexOf('const defaultStop')), c);
+  for (const fn of [...capture, ...bubble]) fn();
+  assert.deepEqual(calls, [['MEDIA_FINISHED', 987], 'sdk reset']);
+});
+
 test('a confirmed Cast STOP during startup clears presentation, ambiguous notifications do not', () => {
   let count=0, stop;
   const c={cast:{framework:{events:{EventType:{REQUEST_STOP:'stop'}}}},
@@ -38,4 +59,31 @@ test('a confirmed Cast STOP during startup clears presentation, ambiguous notifi
   assert.equal(count,0);
   stop({confirmedTransportStop:true});
   assert.equal(count,1);
+});
+
+test('a finished archive shows the completion card once even without a next sender LOAD', () => {
+  const c = {cast:{framework:{events:{EndedReason:{END_OF_STREAM:'EOS'}}}},
+    receiverCore:require('../receiver-core.js'), currentPresentation:{contentKey:'channel:1:123',loadId:7,isRecording:true},
+    playbackHasError:false, playbackEnded:false, messages:[], cards:0, stops:0};
+  c.sendReceiverMessage = m => c.messages.push(m);
+  c.showEnd = () => c.cards++;
+  c.enterStoppedState = () => c.stops++;
+  vm.runInNewContext(source.slice(source.indexOf('function finishPresentation('),
+    source.indexOf('playerManager.addEventListener(cast.framework.events.EventType.REQUEST_STOP,')), c);
+  c.finishPresentation('EOS', 1234);
+  c.finishPresentation('EOS', 0); // SDK's later notification after clearing the clock
+  assert.equal(c.playbackEnded, true);
+  assert.equal(c.cards, 1);
+  assert.equal(c.stops, 0);
+  assert.equal(c.messages.length, 1);
+  assert.deepEqual({...c.messages[0]}, {type:'playback-ended', contentKey:'channel:1:123', loadId:7, positionMs:1234000});
+
+  for (const [presentation, reason, error] of [[{isLive:true}, 'EOS', false], [{isRecording:true}, 'STOP', false],
+    [{isRecording:true}, 'EOS', true]]) {
+    c.currentPresentation = presentation; c.playbackHasError = error;
+    c.finishPresentation(reason, 10);
+  }
+  assert.equal(c.cards, 1);
+  assert.equal(c.messages.length, 1);
+  assert.equal(c.stops, 3);
 });

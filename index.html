@@ -83,6 +83,16 @@
         --next-preview-visibility: hidden;
       }
 
+      /* The v2 TV module inserts its own full-screen transport next to our
+         player. Keep its Cast session alive, but let only SWEET paint/receive
+         input here. Touch-only displays and the native profile are unchanged. */
+      html[data-controls-profile='custom'][data-cast-dpad-ui] body > touch-controls {
+        display: none !important;
+      }
+      html[data-controls-profile='custom'][data-cast-dpad-ui] #receiver-build::after {
+        content: ' · D-pad';
+      }
+
       /* Devices with the official CAF controls keep their own media UI. */
       html[data-controls-profile='pending'] #receiver-pause,
       html[data-controls-profile='pending'] #receiver-options,
@@ -1269,13 +1279,13 @@
       }
 
     </style>
-    <script defer src="receiver-core.js?v=scrub34"></script>
+    <script defer src="receiver-core.js?v=scrub35"></script>
     <script defer src="experiments/hls-movie/trace.js?v=8"></script>
-    <script defer src="experiments/hls-movie/runtime.js?v=34"></script>
-    <script defer src="receiver.js?v=scrub34"></script>
+    <script defer src="experiments/hls-movie/runtime.js?v=35"></script>
+    <script defer src="receiver.js?v=scrub35"></script>
   </head>
   <body>
-    <span id="receiver-build">hls.js 1.6.13 · all streams test 34 · BOOT</span>
+    <span id="receiver-build">hls.js 1.6.13 · all streams test 35 · BOOT</span>
     <sweet-hls-surface id="receiver-player"></sweet-hls-surface>
     <div id="receiver-idle" aria-hidden="true">
       <img id="receiver-idle-logo" src="assets/sweet-tv-logo.png" alt="SWEET.TV">

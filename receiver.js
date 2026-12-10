@@ -13,6 +13,8 @@ const SEEK_PREVIEW_HEIGHT = 117;
 const LOADER_DELAY_MS = 2000;
 const IDLE_MIN_VISIBLE_MS = 1800;
 const SEEK_COMMIT_DELAY_MS = 2500;
+const RECORDING_BOUNDARY_ACK_MS = 8000;
+const RECORDING_BOUNDARY_LOAD_MS = 15000;
 // The existing web sender expires a remote preview after 1500 ms.
 const SENDER_SEEK_PREVIEW_REFRESH_MS = 1000;
 const SEEK_SETTLE_TIMEOUT_MS = 3500;
@@ -241,6 +243,21 @@ function usesCustomControls() {
 
 function usesNativeControls() {
   return controlsUiProfile === CONTROLS_UI_PROFILE.NATIVE;
+}
+
+function detectCastDpadUi() {
+  // V2 uses the same <touch-controls> tag for TVs and touch displays.
+  // Match Google's actual TV module, not a UA string, generic tag or SHOW request.
+  const isTvModule = script => script?.tagName === 'SCRIPT' &&
+    /^https:\/\/www\.gstatic\.com\/cast\/sdk\/libs\/receiver\/(?:partner\/)?[^/?#]+\/cast_receiver_controls_dpad_tv\.js(?:[?#].*)?$/.test(script.src);
+  const onLoad = event => {
+    if (!isTvModule(event.target)) return;
+    document.documentElement.setAttribute('data-cast-dpad-ui', '');
+    document.removeEventListener('load', onLoad, true);
+  };
+  document.addEventListener('load', onLoad, true);
+  const existing = Array.from(document.scripts).find(isTvModule);
+  if (existing) onLoad({target: existing});
 }
 
 function suppressNativePlayerOverlay() {
@@ -1488,6 +1505,8 @@ function presentationFor(media, customData = {}) {
     isRecording: hasOwn(customData, 'isRecording')
       ? Boolean(customData.isRecording)
       : Boolean(previousPresentation?.isRecording),
+    // Per LOAD: a reconnected/older sender must retain the old clamped seek.
+    supportsRecordingBoundarySeek: customData.supportsRecordingBoundarySeek === true,
     isMovie: hasOwn(customData, 'isMovie')
       ? Boolean(customData.isMovie)
       : (previousPresentation?.isMovie ?? (!customData.isLive && !customData.isRecording)),
@@ -2086,7 +2105,7 @@ function updateControlLabels() {
 }
 
 function showPause(autoHide = false) {
-  if (!usesCustomControls() || !currentPresentation || playbackHasError) {
+  if (!usesCustomControls() || !currentPresentation || playbackHasError || playbackEnded) {
     return;
   }
   ensureReceiverKeyFocus();
@@ -2554,7 +2573,7 @@ function updateOptionsFocus() {
 }
 
 function showOptions(section = menuSection) {
-  if (!usesCustomControls() || !hasOptionsForSection(section)) {
+  if (playbackEnded || !usesCustomControls() || !hasOptionsForSection(section)) {
     return false;
   }
   menuSection = section;
@@ -2897,12 +2916,12 @@ function hideEnd() {
 }
 
 function showEnd() {
+  showControlsOnNextPlayback = false;
+  pendingControlAfterLoad = null;
+  resetPresentationLayers(); // Cancel even a pending seek/track restore; don't resume the finished video.
   hideLoader();
   hideTransition();
-  hidePause();
-  hideSeekPreview();
   hideIdle({immediate: true});
-  hideError();
   if (endArtworkElement) {
     endArtworkElement.hidden = !currentPresentation?.artworkUrl;
     if (currentPresentation?.artworkUrl) {
@@ -2910,7 +2929,8 @@ function showEnd() {
     }
   }
   if (endTitleElement) {
-    endTitleElement.textContent = currentPresentation?.title || '';
+    endTitleElement.textContent = (currentPresentation?.isRecording && currentPresentation.programmeTitle)
+      || currentPresentation?.title || '';
   }
   if (endMetaElement) {
     endMetaElement.textContent = translate('finished');
@@ -3209,7 +3229,7 @@ function renderStandardThumbnailCue(cue) {
 }
 
 function showSeekPreview(positionSeconds, autoHide = false, rangeOverride = null, refreshOnly = false) {
-  if (!usesCustomControls()) {
+  if (playbackEnded || !usesCustomControls()) {
     return;
   }
   void loadPendingThumbnailCues();
@@ -3272,6 +3292,8 @@ function hideSeekPreview() {
 }
 
 function resetPresentationLayers(keepQualityBar = false) {
+  clearRecordingBoundarySeek();
+  if (currentPresentation) delete currentPresentation.boundaryStartFromEndMs;
   scrubPause.reset();
   scrubReleaseTimer = clearTimer(scrubReleaseTimer);
   senderSeekObserved = false;
@@ -3313,7 +3335,7 @@ function resetPresentationLayers(keepQualityBar = false) {
 
 function showLoader(label = translate('loading')) {
   // The official CAF overlay owns the loading state on native-control devices.
-  if (controlsUiProfile === CONTROLS_UI_PROFILE.NATIVE) {
+  if (playbackEnded || controlsUiProfile === CONTROLS_UI_PROFILE.NATIVE) {
     return;
   }
   if (loaderLabelElement && loaderLabelElement.textContent !== label) {
@@ -3780,6 +3802,8 @@ function observeReceiverVideo(next) {
   if (next === observedVideo) return;
   if (observedVideo) {
     observedVideo.removeEventListener('loadedmetadata', applyReceiverPictureMode);
+    observedVideo.removeEventListener('durationchange', applyRecordingBoundaryStart);
+    observedVideo.removeEventListener('canplay', applyRecordingBoundaryStart);
     observedVideo.removeEventListener('resize', applyReceiverPictureMode);
     observedVideo.removeEventListener('ratechange', reportPlaybackRate);
     pictureResizeObserver?.disconnect();
@@ -3788,6 +3812,8 @@ function observeReceiverVideo(next) {
   observedVideo = next;
   if (!next) return;
   next.addEventListener('loadedmetadata', applyReceiverPictureMode);
+  next.addEventListener('durationchange', applyRecordingBoundaryStart);
+  next.addEventListener('canplay', applyRecordingBoundaryStart);
   next.addEventListener('resize', applyReceiverPictureMode);
   next.addEventListener('ratechange', reportPlaybackRate);
   if (typeof ResizeObserver === 'function') {
@@ -3875,6 +3901,83 @@ function seekStepSeconds() {
   return accelerated;
 }
 
+// Keep the unclamped gesture separate from the preview of the current file.
+// Only the sender owns EPG navigation, access checks and the next stream URL.
+const recordingBoundarySeek = {rawTarget:null, request:null, timer:null, sequence:0};
+
+function clearRecordingBoundarySeek() {
+  recordingBoundarySeek.timer = clearTimer(recordingBoundarySeek.timer);
+  recordingBoundarySeek.rawTarget = null;
+  recordingBoundarySeek.request = null;
+}
+
+function recordingSeekBoundary(target, range) {
+  const p = currentPresentation;
+  if (!range || p?.supportsRecordingBoundarySeek !== true || !p.isRecording || p.isLive
+      || !p.contentKey || !Number.isSafeInteger(p.loadId) || !Number.isFinite(target)) return null;
+  if (target <= range.start && range.start === 0) return {direction:-1, offsetMs:Math.round(-target * 1000) || 0};
+  if (target < range.end) return null;
+  // An individual buffered/seekable interval can end at a gap in an archive.
+  // Only the actual file end or the growing recording's final edge counts.
+  const duration = playerManager.getDurationSec();
+  if (p.programmeEnd > Date.now() / 1000 || !Number.isFinite(duration)) {
+    const ranges = receiverVideo()?.seekable;
+    if (!ranges?.length || Math.abs(ranges.end(ranges.length - 1) - range.end) > 0.1) return null;
+  } else if (Math.abs(duration - range.end) > 0.1) return null;
+  return {direction:1, offsetMs:Math.round((target - range.end) * 1000)};
+}
+
+function takeRecordingBoundaryStart(data) {
+  const req = recordingBoundarySeek.request;
+  const ms = data.recordingBoundaryStartOffsetFromEndMs;
+  return req?.direction === -1 && data.isRecording === true && req.requestId === data.recordingBoundaryRequestId
+    && Boolean(data.contentKey) && req.contentKey !== data.contentKey
+    && Number.isSafeInteger(ms) && ms === req.offsetMs ? ms : null;
+}
+
+function applyRecordingBoundaryStart() {
+  const p = currentPresentation;
+  if (!Number.isSafeInteger(p?.boundaryStartFromEndMs) || p.boundaryStartFromEndMs < 0
+      || !p.isRecording || p.isLive || playerManager.isLoadingTracks?.()) return;
+  const duration = playerManager.getDurationSec();
+  if (!Number.isFinite(duration) || duration <= 0) return;
+  // end-0 must not immediately dispatch EOS and send the viewer back again.
+  const ms = p.boundaryStartFromEndMs;
+  const target = Math.max(0, duration - (ms === 0 ? 1 : ms / 1000));
+  delete p.boundaryStartFromEndMs;
+  try {
+    playerManager.seek(target);
+  } catch (_) {
+    // A CAF engine can become seekable only at canplay.
+    if (p === currentPresentation) p.boundaryStartFromEndMs = ms;
+  }
+}
+
+function requestRecordingBoundarySeek(boundary, range) {
+  const p = currentPresentation;
+  const req = {type:'recording-boundary-seek', contentKey:p.contentKey, loadId:p.loadId,
+    requestId:Date.now().toString(36) + ':' + (++recordingBoundarySeek.sequence), ...boundary,
+    paused:scrubPause.buttonPaused(), positionMs:Math.round(playerManager.getCurrentTimeSec() * 1000),
+    durationMs:Math.round(range.end * 1000)};
+  recordingBoundarySeek.request = req;
+  recordingBoundarySeek.timer = setTimeout(cancelSupersededRemoteSeek, RECORDING_BOUNDARY_ACK_MS);
+  sendReceiverMessage(req);
+}
+
+function handleRecordingBoundaryReply(message) {
+  const req = recordingBoundarySeek.request;
+  if (!req || req.requestId !== message.requestId || req.contentKey !== message.contentKey
+      || req.loadId !== message.loadId || typeof message.accepted !== 'boolean') return;
+  if (!message.accepted) {
+    cancelSupersededRemoteSeek();
+    scheduleControlsHide();
+  } else if (!req.acknowledged) {
+    req.acknowledged = true;
+    recordingBoundarySeek.timer = clearTimer(recordingBoundarySeek.timer);
+    recordingBoundarySeek.timer = setTimeout(cancelSupersededRemoteSeek, RECORDING_BOUNDARY_LOAD_MS);
+  }
+}
+
 function relayPendingRemoteSeek() {
   senderSeekPreviewTimer = clearTimer(senderSeekPreviewTimer);
   if (seekCommitTimer === null || !currentPresentation || !Number.isFinite(pendingSeek)) return;
@@ -3886,7 +3989,8 @@ function relayPendingRemoteSeek() {
 }
 
 function cancelSupersededRemoteSeek() {
-  if (pendingSeek === null && seekCommitTimer === null && seekSettleTimer === null) return;
+  if (pendingSeek === null && seekCommitTimer === null && seekSettleTimer === null && !recordingBoundarySeek.request) return;
+  clearRecordingBoundarySeek();
   seekCommitTimer = clearTimer(seekCommitTimer);
   senderSeekPreviewTimer = clearTimer(senderSeekPreviewTimer);
   seekSettleTimer = clearTimer(seekSettleTimer);
@@ -3898,16 +4002,20 @@ function cancelSupersededRemoteSeek() {
 }
 
 function previewRemoteSeek(direction) {
+  if (recordingBoundarySeek.request) return; // a new LOAD, decline or timeout releases the gesture
   const range = receiverSeekWindow();
   if (!range) {
     return;
   }
+  if (currentPresentation) delete currentPresentation.boundaryStartFromEndMs;
   scrubPause.begin('remote');
   // The new gesture owns pendingSeek immediately, including its debounce
   // window. The previous request's settle timeout must not erase that target.
   seekSettleTimer = clearTimer(seekSettleTimer);
-  const current = pendingSeek === null ? playerManager.getCurrentTimeSec() : pendingSeek;
-  pendingSeek = Math.max(range.start, Math.min(range.end, current + (direction * seekStepSeconds())));
+  const current = recordingBoundarySeek.rawTarget ?? pendingSeek ?? playerManager.getCurrentTimeSec();
+  const target = current + direction * seekStepSeconds();
+  recordingBoundarySeek.rawTarget = recordingSeekBoundary(target, range) ? target : null;
+  pendingSeek = Math.max(range.start, Math.min(range.end, target));
   if (!controlsAreVisible()) {
     showPause();
   }
@@ -3920,11 +4028,17 @@ function previewRemoteSeek(direction) {
   }
   seekCommitTimer = clearTimer(seekCommitTimer);
   seekCommitTimer = setTimeout(() => {
-    const target = pendingSeek;
+    const target = recordingBoundarySeek.rawTarget ?? pendingSeek;
     seekCommitTimer = null;
     senderSeekPreviewTimer = clearTimer(senderSeekPreviewTimer);
     const latest = receiverSeekWindow();
     if (latest && Number.isFinite(target)) {
+      const boundary = recordingSeekBoundary(target, latest);
+      if (boundary) {
+        requestRecordingBoundarySeek(boundary, latest);
+        return;
+      }
+      recordingBoundarySeek.rawTarget = null;
       playerManager.seek(Math.max(latest.start, Math.min(latest.end, target)));
     }
     scrubPause.finish('remote');
@@ -4088,6 +4202,13 @@ function handleReceiverKey(event) {
   // A held Back can generate more keydowns after its first one hid the UI.
   // Only a new physical press may exit; holding Stop must not schedule extra exits either.
   if ((back || stop) && event.repeat) {
+    consumeRemoteKey(event);
+    return;
+  }
+  if (playbackEnded && !back && !stop) {
+    // The end card has no navigation targets. Do not seek behind it or
+    // reveal invisible controls that would eat the first Back.
+    handledNavigationKeys.add(physicalKey(event));
     consumeRemoteKey(event);
     return;
   }
@@ -4307,6 +4428,12 @@ playerManager.setMessageInterceptor(cast.framework.messages.MessageType.LOAD, lo
   const mediaSettings = sweetPlaybackData(media?.customData);
   const requestSettings = sweetPlaybackData(loadRequest.customData);
   const customData = receiverCore.normalizePlaybackSettings(requestSettings, mediaSettings);
+  const boundaryStart = takeRecordingBoundaryStart(customData);
+  if (recordingBoundarySeek.request?.requestId && customData.recordingBoundaryRequestId === recordingBoundarySeek.request.requestId
+      && customData.contentKey && customData.contentKey !== recordingBoundarySeek.request.contentKey) {
+    // The viewer may press Play/Pause after the request but before the new LOAD.
+    loadRequest.autoplay = !scrubPause.buttonPaused();
+  }
   if (customData.isRecording === true) {
     // Archive playback can arrive in a LIVE transport envelope, including
     // when the programme is still being recorded. It has a seekable window.
@@ -4367,6 +4494,7 @@ playerManager.setMessageInterceptor(cast.framework.messages.MessageType.LOAD, lo
     subtitleTrackCatalog = [];
   }
   resetPresentationLayers(usesCustomControls() && replacingQuality);
+  if (boundaryStart !== null) currentPresentation.boundaryStartFromEndMs = boundaryStart;
   updateControlAvailability();
   // Keep the receiver intro visible until playback really begins.
   if (usesNativeControls()) {
@@ -4538,6 +4666,11 @@ playerManager.addEventListener(cast.framework.events.EventType.ERROR, event => {
   receiverQualitySwitch = null; // a sender retry must not replay old button presses
   playbackHasError = true;
   playbackEnded = false;
+  if (recordingBoundarySeek.request || recordingBoundarySeek.rawTarget !== null) {
+    scrubPause.reset(); // a failed source must not resume when its handoff expires
+    cancelSupersededRemoteSeek();
+  }
+  if (currentPresentation) delete currentPresentation.boundaryStartFromEndMs;
   if (isReplacementLoadActive()
       && Number(pendingControlAfterLoad?.failedLoads || 0) < 1) {
     pendingControlAfterLoad.failedLoads = 1;
@@ -4569,6 +4702,7 @@ playerManager.addEventListener(cast.framework.events.EventType.PLAYER_LOAD_COMPL
   }
   if (event?.replaceAudioId || event?.off || event?.replaceSubtitleId) restoreRequestedTrackSelection();
   observeReceiverVideo(receiverVideo());
+  applyRecordingBoundaryStart();
   applyReceiverPictureMode();
   applyRequestedPlaybackRate();
   playbackHasError = false;
@@ -4662,7 +4796,11 @@ function finishPresentation(endedReason, eventTime) {
       positionMs: Math.round(position * 1000),
     });
   }
-  if (endedNaturally && (currentPresentation?.isMovie || currentPresentation?.isSeries) && !playbackHasError) {
+  // Keep the completion card until the sender actually supplies the next item.
+  // A last recording (or a sleeping/disconnected sender) has no follow-up LOAD.
+  if (endedNaturally && !playbackHasError && !currentPresentation?.isLive
+      && (currentPresentation?.isMovie || currentPresentation?.isSeries || currentPresentation?.isRecording)) {
+    currentPresentation.naturalEndReported = true;
     playbackEnded = true;
     showEnd();
     return;
@@ -4706,6 +4844,12 @@ function handlePlaybackPause() {
 }
 
 function handlePlaybackPlaying() {
+  if (playbackEnded) {
+    const video = receiverVideo();
+    if (!video || video.paused || video.ended || video.readyState < 2) return;
+    // A genuine sender-initiated replay may reuse a still-attached source.
+    if (currentPresentation) currentPresentation.naturalEndReported = false;
+  }
   if (currentPresentation && receiverVideo() !== observedVideo) {
     observeReceiverVideo(receiverVideo());
     applyReceiverPictureMode();
@@ -4762,7 +4906,7 @@ if (cast.framework.events.EventType.TIME_UPDATE) {
       nextAudioPoll = performance.now() + 2000;
       if (confirmedAudioId() !== lastReportedAudioId) sendTrackCatalog();
     }
-    if (pendingSeek !== null) {
+    if (pendingSeek !== null && !recordingBoundarySeek.request) {
       const actualPosition = playerManager.getCurrentTimeSec();
       if (receiverCore.seekHasSettled(pendingSeek, seekCommitTimer !== null, actualPosition)) {
         pendingSeek = null;
@@ -4789,6 +4933,7 @@ playerManager.addEventListener(cast.framework.events.EventType.REQUEST_SEEK, eve
   trackSwitchTimeline = null;
   const position = event.requestData?.currentTime;
   if (usesCustomControls() && Number.isFinite(position)) {
+    if (currentPresentation) delete currentPresentation.boundaryStartFromEndMs;
     cancelSupersededRemoteSeek();
     if (scrubHoldTimer !== null) senderSeekObserved = true;
     if (scrubReleaseTimer !== null) {
@@ -4811,6 +4956,8 @@ context.addCustomMessageListener(TRACKS_CHANNEL, event => {
       resendReceiverQualityComplete();
     } else if (!messageMatchesCurrentContent(message)) {
       return;
+    } else if (message?.type === 'recording-boundary-seek-result') {
+      handleRecordingBoundaryReply(message);
     } else if (message?.type === 'set-ui-language') {
       if (message.contentKey === currentPresentation?.contentKey && Number.isFinite(message.loadId)
           && message.loadId === currentPresentation?.loadId && hasOwn(message, 'uiLanguage')) {
@@ -4832,7 +4979,7 @@ context.addCustomMessageListener(TRACKS_CHANNEL, event => {
       applyQualityCatalog(message);
     } else if (message?.type === 'quality-applied') {
       acknowledgeReceiverQuality(message);
-    } else if (message?.type === 'scrub-hold' && usesCustomControls()) {
+    } else if (message?.type === 'scrub-hold' && !playbackEnded && usesCustomControls()) {
       const wasHeld = scrubHoldTimer !== null;
       scrubHoldTimer = clearTimer(scrubHoldTimer);
       if (message.held === true) {
@@ -4892,6 +5039,7 @@ options.useShakaForHls = true;
 options.customNamespaces = {
   [TRACKS_CHANNEL]: cast.framework.system.MessageType.JSON,
 };
+detectCastDpadUi();
 context.start(options);
 
 resolveControlsUiProfile();

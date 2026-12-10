@@ -72,6 +72,19 @@ function fixture(initiallyPaused = false) {
   };
 }
 
+test('end card ignores transport navigation and stale sender scrub holds', () => {
+  const f = fixture();
+  f.env.playbackEnded = true;
+  for (const key of ['Enter','ArrowLeft','ArrowUp','ArrowRight','ArrowDown']) {
+    const event = {key};
+    f.env.handleReceiverKey(event);
+    assert.equal(event.handled,true);
+    f.env.handleReceiverKeyUp({key});
+  }
+  f.hold(true); f.tick(3200); f.hold(false); f.tick(7000);
+  assert.deepEqual(f.seeks,[]); assert.deepEqual(f.transport,[]);
+});
+
 test('new sender seek wins over a queued remote seek, including its queued animation frame', () => {
   for (const elapsed of [0, 1000, 2499]) {
     const f = fixture();

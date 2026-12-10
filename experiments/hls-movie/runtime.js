@@ -78,7 +78,7 @@
   let startupTimer, stage, startupHint;
   let qualityLimit = 'Auto', measuredSize = '', ladderInfo = '';
   function drawBadge() {
-    if (badge) badge.textContent = 'hls.js 1.6.13 · all streams test 34' +
+    if (badge) badge.textContent = 'hls.js 1.6.13 · all streams test 35' +
       (stage ? ' · ' + stage : '') + (measuredSize ? ' · ' + qualityLimit + ' → ' + measuredSize : '') +
       (ladderInfo ? ' · ' + ladderInfo : '');
   }
@@ -430,10 +430,12 @@
   video.addEventListener('canplay', () => { if (engine) emit('BUFFERING',{isBuffering:false}); });
   video.addEventListener('ended', () => {
     // The element is reused: a queued event for A must not finish a loading B.
+    // Read the final state before Cast v2's non-capturing listener can clear
+    // src and call load() at queue end. Keep the SDK's default handling intact.
     if (engine && !loading && video.ended) emit('MEDIA_FINISHED', {
       endedReason:'END_OF_STREAM', currentMediaTime:video.currentTime, confirmedElementEnd:true,
     });
-  });
+  }, true);
   const defaultStop = media.onStop.bind(media);
   const defaultSeek = media.onSeek?.bind(media);
   if (defaultSeek) media.onSeek = event => {
@@ -461,7 +463,7 @@
       const bus = transport.getCastMessageBus(ns, sdk.CastMessageBus.MessageType.JSON);
       buses.set(ns, bus); bus.onMessage = event => {
         if (event.data?.type === 'movie-test-trace-read') {
-          bus.send(event.senderId, {type:'movie-test-trace', build:34, trace:trace.slice()});
+          bus.send(event.senderId, {type:'movie-test-trace', build:35, trace:trace.slice()});
         } else fn(event);
       };
     },
