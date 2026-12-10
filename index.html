@@ -223,6 +223,19 @@
         transition-delay: 0s;
       }
 
+      #receiver-build {
+        position: fixed;
+        top: 1vh;
+        left: 2vw;
+        z-index: 50;
+        padding: 0.1em 0.4em;
+        border-radius: 0.25em;
+        background: rgba(0, 0, 0, 0.65);
+        color: white;
+        font: 600 1.6vh/1.2 sans-serif;
+        pointer-events: none;
+      }
+
       #receiver-status {
         position: fixed;
         left: 50%;
@@ -1254,10 +1267,11 @@
       }
 
     </style>
-    <script defer src="receiver-core.js?v=39"></script>
+    <script defer src="receiver-core.js?v=40"></script>
     <script defer src="receiver.js?v=36"></script>
   </head>
   <body>
+    <span id="receiver-build">v0.0.8 · r40</span>
     <cast-media-player id="receiver-player"></cast-media-player>
     <div id="receiver-idle" aria-hidden="true">
       <img id="receiver-idle-logo" src="assets/sweet-tv-logo.png" alt="SWEET.TV">

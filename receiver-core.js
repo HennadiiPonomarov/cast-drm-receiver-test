@@ -71,17 +71,14 @@
 
   /**
    * @template T
-   * @param {{maxHeight?: number|null, contentKey?: string, manifestType?: string}} playback
+   * @param {{maxHeight?: number|null}} playback
    * @param {() => T} createAbrManager
    */
   function createShakaPlaybackConfig(playback, createAbrManager) {
     const maxHeight = Number(playback.maxHeight);
     return {
-      // Cast A/B test: only Home Alone HLS uses embedded timestamps.
-      // An explicit undefined restores Shaka's platform default on the next LOAD.
-      manifest: {hls: {sequenceMode:
-        playback.contentKey === 'movie:24683' && playback.manifestType === 'HLS'
-          ? false : undefined}},
+      // Applies only to the HLS parser, including loads without sender metadata.
+      manifest: {hls: {sequenceMode: false}},
       // CAF reuses its Shaka player. A new factory identity also replaces the
       // ABR manager, so replacement loads cannot reuse its old variant list.
       abrFactory: () => createAbrManager(),
