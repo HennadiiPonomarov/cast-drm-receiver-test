@@ -2015,7 +2015,7 @@ function setControlIcon(label, name) {
 }
 function updateControlLabels() {
   const mode = getReceiverPictureMode();
-  setControlIcon(pictureLabelElement, mode === 'fixed-width' ? 'ic_resize_mode_fixed_width' : mode === 'fixed-height' ? 'ic_resize_mode_fixed_height' : mode === 'fill' ? 'ic_resize_mode_fill' : 'ic_resize_mode_fit');
+  setControlIcon(pictureLabelElement, mode === 'fixed-width' ? 'ic_resize_mode_fixed_width' : mode === 'fixed-height' ? 'ic_resize_mode_fixed_height' : mode === 'fill' ? 'ic_resize_mode_fill' : 'ic_resize_mode');
   const rateIcon = rateIcons[getReceiverPlaybackRate()];
   setControlIcon(speedLabelElement, rateIcon);
   if (speedValueElement) speedValueElement.classList.toggle('icon-described', Boolean(rateIcon));
