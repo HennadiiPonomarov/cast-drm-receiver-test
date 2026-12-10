@@ -2521,12 +2521,7 @@ function renderOptions() {
       label.className = 'receiver-option-label';
       label.textContent = item.label;
       row.append(label);
-      if (item.kind === 'audio-track' && item.selected) {
-        const check = document.createElement('span');
-        check.className = 'receiver-audio-check';
-        check.textContent = '✓';
-        row.append(check);
-      }
+      if (item.kind === 'audio-track') row.dataset.kind = 'audio-track';
       if (item.kind === 'subtitle-styling' && optionsFooterElement) {
         optionsFooterElement.appendChild(row);
         optionsFooterElement.classList.add('visible');
