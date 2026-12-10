@@ -1,0 +1,45 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const fs = require('node:fs');
+const path = require('node:path');
+
+test('movie receiver handles Cast LOAD with Widevine, bookmark and clear replacement', () => {
+  const video = {style: {}, addEventListener() {}};
+  const host = {attachShadow: () => ({append() {}})};
+  let media, player, failure;
+  class MediaManager {
+    constructor() { media = this; }
+    onStop() {}
+    sendLoadError(_, {code}) { failure = code; }
+  }
+  class Hls {
+    static Events = {MEDIA_ATTACHED: 'attached', ERROR:'error', MANIFEST_PARSED:'manifest'};
+    static isSupported() { return true; }
+    constructor(config) { this.config = config; this.handlers = {}; player = this; }
+    on(k, fn) { this.handlers[k] = fn; }
+    attachMedia(v) { assert.equal(v, video); this.handlers.attached(); }
+    loadSource(url) { this.url = url; }
+    destroy() { this.destroyed = true; }
+  }
+  const cast = {receiver:{CastReceiverManager:{getInstance: () => ({})}, MediaManager}};
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../experiments/hls-movie/runtime.js'), 'utf8'), {
+    Hls, window:{Hls, cast, addEventListener() {}}, document:{querySelector: () => host, createElement: () => video},
+  });
+  cast.framework.CastReceiverContext.getInstance().getPlayerManager().setMessageInterceptor('LOAD', r => r);
+  const load = (data) => media.onLoad({data:{currentTime:32, media:{contentUrl:'https://example.test/movie.m3u8',
+    customData:{sweetPlayback:{manifestType:'HLS', contentKind:'movie', ...data}}}}});
+  load({licenseUrl:'https://example.test/license'});
+  const protectedPlayer = player;
+  assert.equal(player.config.drmSystems['com.widevine.alpha'].licenseUrl, 'https://example.test/license');
+  assert.equal(player.config.emeEnabled, true);
+  assert.equal(player.config.startPosition, 32);
+  assert.equal(player.url, 'https://example.test/movie.m3u8');
+  load({});
+  assert.equal(protectedPlayer.destroyed, true);
+  assert.equal(player.config.emeEnabled, undefined);
+  load({manifestType:'DASH'});
+  assert.equal(failure, 'DASH_NOT_SUPPORTED');
+  load({contentKind:'recording'});
+  assert.equal(failure, 'MOVIES_ONLY');
+});
