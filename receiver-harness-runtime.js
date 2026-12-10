@@ -37,7 +37,7 @@
           }
           .shaka-text-container span { padding: .08em .28em; }
         </style>
-        <video id="visual" muted playsinline preload="metadata" poster="assets/harness-lake.svg" src="assets/harness-aspect.webm?v=lake2"></video>
+        <video id="visual" hidden muted playsinline preload="metadata"></video>
         <div id="shade"></div>
         <div class="shaka-text-container"><span id="caption"></span></div>
         <tv-overlay></tv-overlay>
@@ -46,7 +46,12 @@
 
     setPresentation({backgroundUrl = '', caption = ''} = {}) {
       const video = this.shadowRoot.getElementById('visual');
-      video.poster = backgroundUrl;
+      if (backgroundUrl) {
+        video.poster = backgroundUrl;
+        if (!video.hasAttribute('src')) video.src = 'assets/harness-aspect.webm?v=lake2';
+      } else {
+        video.removeAttribute('poster');
+      }
       video.hidden = !backgroundUrl;
       this.shadowRoot.getElementById('caption').textContent = caption;
     }
