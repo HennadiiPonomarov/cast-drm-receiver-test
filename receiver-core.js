@@ -1,0 +1,287 @@
+(function exposeReceiverCore(root, factory) {
+  const api = factory();
+  if (typeof module === 'object' && module.exports) {
+    module.exports = api;
+  }
+  root.SweetReceiverCore = api;
+})(typeof globalThis !== 'undefined' ? globalThis : this, function createReceiverCore() {
+  'use strict';
+
+  function text(value) {
+    return String(value || '').trim();
+  }
+
+  // Public language bundles in the December sender (including el-CY and sr-ME).
+  // This is the language of our controls, never a content or track language.
+  const siteUiLanguages = new Set('en sq bs bg hr cs et el hu lv lt mk pl ro ru sr sk sl uk'.split(' '));
+  function resolveUiLanguage(value) {
+    if (typeof value !== 'string' || value.length > 40) return 'en';
+    const raw = value.trim().replace(/_/g, '-').toLowerCase();
+    if (raw === 'al') return 'sq'; // historical site route alias, not a country lookup
+    if (raw === 'bs-ba-ba') return 'bs-BA';
+    const m = /^([a-z]{2,3})(?:-([a-z]{4}))?(?:-([a-z]{2}|\d{3}))?$/.exec(raw);
+    if (!m || !siteUiLanguages.has(m[1])) return 'en';
+    return [m[1], m[2] && m[2][0].toUpperCase()+m[2].slice(1), m[3]?.toUpperCase()].filter(Boolean).join('-');
+  }
+
+  function allowsPlaybackRate(presentation) {
+    if (!presentation || presentation.isLive || presentation.contentKind === 'live') return false;
+    return ['recording', 'movie', 'series'].includes(presentation.contentKind);
+  }
+
+  function resolveRequestedRate(presentation, rate) {
+    return allowsPlaybackRate(presentation) && Number.isFinite(rate) && rate >= 0.25 && rate <= 2
+      ? rate : 1;
+  }
+
+  function pictureObjectFit(mode, videoWidth, videoHeight, boxWidth, boxHeight) {
+    if (mode === 'fill') return 'fill';
+    if (mode === 'fit') return 'contain';
+    if (mode !== 'fixed-width' && mode !== 'fixed-height') return null;
+    if (![videoWidth, videoHeight, boxWidth, boxHeight].every(n => Number.isFinite(n) && n > 0)) {
+      return 'contain'; // loadedmetadata/resize re-evaluates this provisional fit
+    }
+    const sourceIsWider = videoWidth / videoHeight >= boxWidth / boxHeight;
+    // Both choices preserve the pixel aspect. E.g. 4:3 fitted to the width
+    // of a 16:9 screen must crop vertically rather than stretch horizontally.
+    return (mode === 'fixed-width') === sourceIsWider ? 'contain' : 'cover';
+  }
+
+  function findReceiverVideo(playerElement) {
+    // CAF can encapsulate the actual element; probing an open shadow root alone
+    // doesn't work on every receiver.
+    let media;
+    try { media = playerElement?.getMediaElement?.(); } catch (_) {}
+    if (!media) media = playerElement?.shadowRoot?.querySelector('video') || playerElement?.querySelector('video');
+    return media?.tagName === 'VIDEO' ? media : null;
+  }
+
+  function applyPlaybackRate(mediaElement, rate) {
+    if (!mediaElement || !Number.isFinite(rate) || rate < 0.25 || rate > 2) {
+      return false;
+    }
+    try {
+      if (mediaElement.playbackRate !== rate) mediaElement.playbackRate = rate;
+      return mediaElement.playbackRate === rate;
+    } catch (_) {
+      // Some TV decoders reject rates supported by the browser/CAF.
+      return false;
+    }
+  }
+
+  /**
+   * @template T
+   * @param {{maxHeight?: number|null}} playback
+   * @param {() => T} createAbrManager
+   */
+  function createShakaPlaybackConfig(playback, createAbrManager) {
+    const maxHeight = Number(playback.maxHeight);
+    return {
+      // CAF reuses its Shaka player. A new factory identity also replaces the
+      // ABR manager, so replacement loads cannot reuse its old variant list.
+      abrFactory: () => createAbrManager(),
+      // Clear the hard limit from earlier loads. A media playlist may expose
+      // only one height; rejecting it here can fail loading with Shaka 4032.
+      restrictions: {
+        maxHeight: Infinity,
+      },
+      abr: {
+        // Prefer the requested ceiling among playable variants. Shaka can
+        // choose the lowest bandwidth if no variant meets that ceiling.
+        restrictions: {
+          maxHeight: Number.isFinite(maxHeight) && maxHeight > 0
+            ? maxHeight
+            : Infinity,
+        },
+      },
+    };
+  }
+
+  function hasMultipleVideoQualities(options) {
+    const heights = new Set();
+    for (const option of Array.isArray(options) ? options : []) {
+      const height = Number(option?.maxHeight);
+      if (Number.isFinite(height) && height > 0) {
+        heights.add(height);
+      }
+    }
+    return heights.size > 1;
+  }
+
+  /**
+   * Returns a CAF-compatible HLS packaging description only when both media
+   * segment formats are known. Guessing TS for CMAF causes black video on
+   * affected Cast devices, so unknown streams must remain autodetected.
+   */
+  function resolveHlsPackaging(customData = {}) {
+    const segmentFormat = text(customData.hlsSegmentFormat).toUpperCase();
+    const videoSegmentFormat = text(customData.hlsVideoSegmentFormat).toUpperCase();
+
+    if (segmentFormat === 'FMP4' && videoSegmentFormat === 'FMP4') {
+      return {segmentFormat: 'FMP4', videoSegmentFormat: 'FMP4'};
+    }
+    if (segmentFormat === 'TS' && videoSegmentFormat === 'MPEG2_TS') {
+      return {segmentFormat: 'TS', videoSegmentFormat: 'MPEG2_TS'};
+    }
+    return null;
+  }
+
+  function resolveSubtitleAppearance(value = {}) {
+    const size = text(value.size);
+    const style = text(value.style);
+    const validSizes = ['small', 'medium', 'large'];
+    const validStyles = ['drop-shadow', 'dark', 'contrast', 'light'];
+
+    if (!validSizes.includes(size) || !validStyles.includes(style)) {
+      return null;
+    }
+    return {size, style};
+  }
+
+  function shouldNotifyPlaybackEnded({
+    endedReason = '',
+    endOfStreamReason = '',
+    hasPlaybackError = false,
+    hasPresentation = false,
+    isRecording = false,
+    isSeries = false,
+    presentationStartTerminal = false,
+    replacementLoadActive = false,
+  } = {}) {
+    return hasPresentation
+      && (isSeries || isRecording)
+      && !hasPlaybackError
+      && !presentationStartTerminal
+      && !replacementLoadActive
+      && endedReason === endOfStreamReason;
+  }
+
+  /**
+   * Builds only the copy rendered by the receiver above OEM native controls.
+   * The native player receives artwork separately; it must not receive the
+   * sender's generic DRM/type labels, otherwise LG renders duplicate metadata.
+   */
+  function nativeHeaderPresentation(presentation = {}) {
+    const isChannel = Boolean(presentation.isLive || presentation.isRecording);
+    const mediaTitle = text(presentation.title);
+    const channelTitle = text(presentation.channelTitle);
+    const programmeTitle = text(presentation.programmeTitle);
+    const title = isChannel ? (channelTitle || mediaTitle) : mediaTitle;
+
+    let subtitle = '';
+    if (presentation.isRecording) {
+      subtitle = programmeTitle || (mediaTitle !== title ? mediaTitle : '');
+    } else if (presentation.isSeries) {
+      subtitle = text(presentation.subtitle);
+    }
+
+    return {
+      visible: Boolean(title),
+      layout: isChannel ? 'channel' : 'movie',
+      title,
+      subtitle,
+      artworkUrl: text(presentation.artworkUrl),
+    };
+  }
+
+  /**
+   * LG/WebOS renders a native metadata panel in addition to Custom Receiver
+   * DOM. Keep visual assets available to the platform, but remove textual
+   * fields: our header is the single source of title, episode and programme
+   * copy, so the native panel must not duplicate it underneath.
+   */
+  function nativeOverlayMetadata(metadata = {}) {
+    return {
+      ...metadata,
+      title: '',
+      subtitle: '',
+    };
+  }
+
+  /**
+   * Native CAF overlays are not consistent across receiver devices. In
+   * particular, WebOS can report its overlay as hidden before it has painted
+   * the first native controls frame. Keep the receiver header briefly while
+   * that hand-off settles instead of immediately hiding it.
+   */
+  function nativeHeaderVisibilityMode({
+    hasPresentation = false,
+    overlayVisibility = null,
+    initial = false,
+  } = {}) {
+    if (!hasPresentation) {
+      return 'hide';
+    }
+    if (overlayVisibility === true) {
+      return 'follow';
+    }
+    if (initial || overlayVisibility === null) {
+      return 'grace';
+    }
+    return 'hide';
+  }
+
+  function messageMatchesPlayback(message, presentation) {
+    if (!presentation || !message) return false;
+    const contentKey = String(message.contentKey || '');
+    if (contentKey && contentKey !== presentation.contentKey) return false;
+    // Older senders do not include loadId. New senders must identify the
+    // exact replacement LOAD, not just the movie/channel being played.
+    if (!Object.prototype.hasOwnProperty.call(message, 'loadId')) return true;
+    return Number.isFinite(message.loadId) && message.loadId === presentation.loadId;
+  }
+
+  function recordingClockEpoch(presentation, positionSeconds) {
+    const start = presentation?.programmeStart;
+    if (!presentation?.isRecording || presentation.isLive
+        || !Number.isFinite(start) || start <= 0
+        || !Number.isFinite(positionSeconds) || positionSeconds < 0) return null;
+    const epoch = start + positionSeconds;
+    return Number.isFinite(new Date(epoch * 1000).getTime()) ? epoch : null;
+  }
+
+  function trackIdOrNone(value) {
+    if (typeof value !== 'number'
+        && (typeof value !== 'string' || value.trim() === '')) return -1;
+    const id = Number(value);
+    return Number.isSafeInteger(id) && id >= 0 ? id : -1;
+  }
+
+  // A quality change can LOAD the very same content again. Its CAF track
+  // IDs live in a new generation even when the sender omits its loadId.
+  function createSubtitleSelectionGuard(durationMs) {
+    let lock = null;
+    return {
+      remember(id, generation, now = Date.now()) {
+        lock = {id, generation, expiresAt: now + durationMs};
+      },
+      shouldIgnore(id, generation, now = Date.now()) {
+        if (lock && lock.generation === generation && now <= lock.expiresAt
+            && lock.id !== id) return true;
+        lock = null;
+        return false;
+      },
+    };
+  }
+
+  return Object.freeze({
+    resolveUiLanguage,
+    allowsPlaybackRate,
+    findReceiverVideo,
+    pictureObjectFit,
+    resolveRequestedRate,
+    recordingClockEpoch,
+    messageMatchesPlayback,
+    applyPlaybackRate,
+    createShakaPlaybackConfig,
+    hasMultipleVideoQualities,
+    nativeHeaderPresentation,
+    nativeHeaderVisibilityMode,
+    nativeOverlayMetadata,
+    resolveHlsPackaging,
+    resolveSubtitleAppearance,
+    shouldNotifyPlaybackEnded,
+    createSubtitleSelectionGuard,
+    trackIdOrNone,
+  });
+});

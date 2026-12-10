@@ -7,6 +7,7 @@
     REQUEST_STOP: 'REQUEST_STOP',
     BUFFERING: 'BUFFERING',
     MEDIA_FINISHED: 'MEDIA_FINISHED',
+    MEDIA_STATUS: 'MEDIA_STATUS',
     PAUSE: 'PAUSE',
     PLAYING: 'PLAYING',
     TIME_UPDATE: 'TIME_UPDATE',
@@ -36,7 +37,7 @@
           }
           .shaka-text-container span { padding: .08em .28em; }
         </style>
-        <img id="visual" alt="">
+        <video id="visual" muted playsinline preload="metadata" src="assets/harness-aspect.webm"></video>
         <div id="shade"></div>
         <div class="shaka-text-container"><span id="caption"></span></div>
         <tv-overlay></tv-overlay>
@@ -44,15 +45,17 @@
     }
 
     setPresentation({backgroundUrl = '', caption = ''} = {}) {
-      const image = this.shadowRoot.getElementById('visual');
-      image.src = backgroundUrl;
-      image.hidden = !backgroundUrl;
+      const video = this.shadowRoot.getElementById('visual');
+      video.poster = backgroundUrl;
+      video.hidden = !backgroundUrl;
       this.shadowRoot.getElementById('caption').textContent = caption;
     }
 
     setCaption(caption = '') {
       this.shadowRoot.getElementById('caption').textContent = caption;
     }
+
+    getMediaElement() { return this.shadowRoot.getElementById('visual'); }
   }
 
   if (!customElements.get('cast-media-player')) {
@@ -196,7 +199,8 @@
     advance() {
       if (this.state !== PLAYER_STATE.PLAYING) return;
       if (this.duration > 0) {
-        this.currentTime = Math.min(this.duration, this.currentTime + 1);
+        const rate = document.getElementById('receiver-player')?.getMediaElement()?.playbackRate || 1;
+        this.currentTime = Math.min(this.duration, this.currentTime + rate);
         if (this.currentTime >= this.duration) {
           this.state = PLAYER_STATE.IDLE;
           this.emit(EVENT.MEDIA_FINISHED, {endedReason: 'END_OF_STREAM'});
@@ -249,7 +253,7 @@
         EndedReason: {END_OF_STREAM: 'END_OF_STREAM'},
       },
       messages: {
-        MessageType: {LOAD: 'LOAD', EDIT_TRACKS_INFO: 'EDIT_TRACKS_INFO'},
+        MessageType: {LOAD: 'LOAD', EDIT_TRACKS_INFO: 'EDIT_TRACKS_INFO', SET_PLAYBACK_RATE: 'SET_PLAYBACK_RATE'},
         PlayerState: PLAYER_STATE,
         StreamType: {LIVE: 'LIVE', BUFFERED: 'BUFFERED'},
         HlsSegmentFormat: {TS: 'TS'},
@@ -287,6 +291,7 @@
       },
     };
     const customData = {
+      uiLanguage: 'ru', // Presets model a Russian-language sender, independently of the browser.
       contentKey: `browser-harness:${kind}`,
       backgroundUrl: background,
       artworkUrl: artwork,

@@ -1,0 +1,9 @@
+{
+  "name": "sweet-cast-receiver",
+  "version": "0.0.8",
+  "private": true,
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "check": "node --check receiver-core.js && node --check receiver.js"
+  }
+}

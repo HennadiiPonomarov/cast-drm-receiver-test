@@ -21,6 +21,7 @@
     document.head.append(script);
   });
 
+  await loadScript('receiver-core.js');
   await loadScript('receiver-harness-runtime.js');
   await loadScript('receiver.js');
   window.SweetCastHarness.installPanel();

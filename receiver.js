@@ -1,5 +1,6 @@
 const context = cast.framework.CastReceiverContext.getInstance();
 const playerManager = context.getPlayerManager();
+const receiverCore = globalThis.SweetReceiverCore || {};
 const TRACKS_CHANNEL = 'urn:x-cast:tv.sweet.castdrm';
 const CONTROLS_UI_PROFILE = Object.freeze({
   PENDING: 'pending',
@@ -10,11 +11,13 @@ const CONTROLS_PROFILE_RESOLVE_TIMEOUT_MS = 1400;
 const SEEK_PREVIEW_WIDTH = 208;
 const SEEK_PREVIEW_HEIGHT = 117;
 const LOADER_DELAY_MS = 2000;
-const NATIVE_METADATA_VISIBLE_MS = 5000;
+const IDLE_MIN_VISIBLE_MS = 1800;
 const SEEK_COMMIT_DELAY_MS = 220;
 const SEEK_SETTLE_TIMEOUT_MS = 3500;
 const PRESENTATION_START_TERMINAL_GUARD_MS = 4000;
 const PLAYING_TERMINAL_GUARD_MS = 1000;
+const NATIVE_HEADER_START_GRACE_MS = 4600;
+const NATIVE_HEADER_WATCH_INTERVAL_MS = 120;
 const SUBTITLE_STYLE_RETRY_DELAYS_MS = [0, 60, 140, 300, 600, 1000];
 const TRACK_RESTORE_RETRY_DELAYS_MS = [0, 80, 180, 350, 700, 1200, 2000];
 const LOCAL_SUBTITLE_SELECTION_LOCK_MS = 10000;
@@ -22,14 +25,23 @@ const statusElement = document.getElementById('receiver-status');
 const loaderElement = document.getElementById('receiver-loader');
 const loaderLabelElement = document.getElementById('receiver-loader-label');
 const idleElement = document.getElementById('receiver-idle');
-const idleLabelElement = document.getElementById('receiver-idle-label');
 const playerElement = document.getElementById('receiver-player');
+let requestedPlaybackRate = 1;
+const RECEIVER_PLAYBACK_RATES = Object.freeze([1, 1.25, 1.5, 1.75, 2]);
+const RECEIVER_PICTURE_MODES = Object.freeze(['fit', 'fill', 'fixed-width', 'fixed-height']);
+let receiverPictureMode = 'fit';
+let observedVideo = null;
+let pictureResizeObserver = null;
 const transitionElement = document.getElementById('receiver-transition');
 const transitionArtworkElement = document.getElementById('receiver-transition-artwork');
 const transitionTitleElement = document.getElementById('receiver-transition-title');
 const transitionMetaElement = document.getElementById('receiver-transition-meta');
 const transitionBadgeElement = document.getElementById('receiver-transition-badge');
 const transitionSubtitleElement = document.getElementById('receiver-transition-subtitle');
+const nativeHeaderElement = document.getElementById('receiver-native-header');
+const nativeHeaderArtworkElement = document.getElementById('receiver-native-header-artwork');
+const nativeHeaderTitleElement = document.getElementById('receiver-native-header-title');
+const nativeHeaderSubtitleElement = document.getElementById('receiver-native-header-subtitle');
 const pauseElement = document.getElementById('receiver-pause');
 const pauseLabelElement = document.getElementById('receiver-pause-label');
 const pauseTitleElement = document.getElementById('receiver-pause-title');
@@ -54,6 +66,10 @@ const audioLabelElement = document.getElementById('receiver-audio-label');
 const subtitlesLabelElement = document.getElementById('receiver-subtitles-label');
 const qualityLabelElement = document.getElementById('receiver-quality-label');
 const qualityStateIconElement = document.getElementById('receiver-quality-state-icon');
+const pictureLabelElement = document.getElementById('receiver-picture-label');
+const speedLabelElement = document.getElementById('receiver-speed-label');
+const speedValueElement = document.getElementById('receiver-speed-value');
+const settingFeedbackElement = document.getElementById('receiver-setting-feedback');
 const optionsElement = document.getElementById('receiver-options');
 const optionsTitleElement = document.getElementById('receiver-options-title');
 const optionsListElement = document.getElementById('receiver-options-list');
@@ -72,8 +88,15 @@ const endArtworkElement = document.getElementById('receiver-end-artwork');
 const endTitleElement = document.getElementById('receiver-end-title');
 const endMetaElement = document.getElementById('receiver-end-meta');
 let idleTimer = null;
+let idleRevealFrame = null;
+let idleHideTimer = null;
+let idleVisibleSince = 0;
+let idleHideRequested = false;
 let loaderDelayTimer = null;
 let transitionTimer = null;
+let nativeHeaderVisibilityTimer = null;
+let nativeHeaderGraceTimer = null;
+let nativeHeaderGraceUntil = 0;
 let seekPreviewTimer = null;
 let playbackHasError = false;
 let playbackStopped = false;
@@ -85,6 +108,7 @@ let thumbnailSprite = null;
 let thumbnailRenderReported = false;
 let thumbnailRenderKey = '';
 let controlsTimer = null;
+let settingFeedbackTimer = null;
 let controlsGeneration = 0;
 let menuSection = 'audio';
 let menuSelection = 0;
@@ -107,7 +131,8 @@ let subtitleStyleApplyTimer = null;
 let subtitleStyleApplyToken = 0;
 let trackRestoreTimer = null;
 let trackRestoreToken = 0;
-let localSubtitleSelectionLock = null;
+const localSubtitleSelectionGuard =
+  receiverCore.createSubtitleSelectionGuard(LOCAL_SUBTITLE_SELECTION_LOCK_MS);
 let nativeOverlayObserver = null;
 let nativeMetadataObserver = null;
 let nativeMetadataRaf = null;
@@ -120,6 +145,9 @@ let pauseProgressRenderFrame = null;
 let pauseProgressRenderKey = '';
 let subtitleUiObservers = [];
 let subtitleUiObservedRoots = new WeakSet();
+const subtitleLayoutQueue = new Set();
+const subtitleLiftUntil = new WeakMap();
+let subtitleLayoutFrame = null;
 let controlsFocusArea = 'timeline';
 let controlSelection = 1;
 let suppressBackKeyUp = false;
@@ -133,13 +161,13 @@ let subtitleWindowType =
 let subtitleEdgeType =
   cast.framework.messages.TextTrackEdgeType.DROP_SHADOW;
 let subtitleEdgeColor = '#000000FF';
-// Subtitle appearance belongs to the receiver. Sender devices only select a
-// language track and must not replace the TV-side style.
+// The receiver owns TV-specific rendering values. Sender devices select the
+// same semantic size and style presets through the custom Cast channel.
 let subtitleStyleDirty = true;
 let playbackPaused = false;
 let subtitlesLifted = false;
 
-const CONTROL_ORDER = ['rewind', 'play', 'forward', 'audio', 'subtitles', 'quality'];
+const CONTROL_ORDER = ['rewind', 'play', 'forward', 'audio', 'subtitles', 'quality', 'picture', 'speed'];
 const SUBTITLE_SIZE_OPTIONS = [
   {value: 0.75, labelKey: 'small', sampleClass: 'small'},
   {value: 1, labelKey: 'medium', sampleClass: 'medium'},
@@ -262,10 +290,121 @@ function clearNativeMetadataObserver() {
   }
 }
 
-function showNativeMetadataHeader() {
-  // LG/webOS owns the visible metadata in the native player overlay.
-  // Rendering the receiver header here duplicates the title and badge.
+function hideNativeMetadataHeader() {
+  nativeHeaderVisibilityTimer = clearTimer(nativeHeaderVisibilityTimer);
+  nativeHeaderGraceTimer = clearTimer(nativeHeaderGraceTimer);
+  nativeHeaderGraceUntil = 0;
+  setLayerVisible(nativeHeaderElement, false);
+}
+
+function nativeOverlayVisibility() {
+  const nativeOverlay = getNativePlayerOverlay();
+  if (!nativeOverlay) {
+    return null;
+  }
+  const style = window.getComputedStyle(nativeOverlay);
+  return style.display !== 'none'
+    && style.visibility !== 'hidden'
+    && Number(style.opacity || 1) > 0;
+}
+
+function nativeHeaderVisibilityMode(initial = false) {
+  const hasPresentation = Boolean(currentPresentation && nativeHeaderElement);
+  const overlayVisibility = nativeOverlayVisibility();
+  if (receiverCore.nativeHeaderVisibilityMode) {
+    return receiverCore.nativeHeaderVisibilityMode({
+      hasPresentation,
+      overlayVisibility,
+      initial,
+    });
+  }
+  if (!hasPresentation) {
+    return 'hide';
+  }
+  if (overlayVisibility === true) {
+    return 'follow';
+  }
+  return initial || overlayVisibility === null ? 'grace' : 'hide';
+}
+
+function keepNativeHeaderDuringOverlayStartup() {
+  if (nativeHeaderGraceUntil > Date.now()) {
+    return;
+  }
+  nativeHeaderVisibilityTimer = clearTimer(nativeHeaderVisibilityTimer);
+  nativeHeaderGraceTimer = clearTimer(nativeHeaderGraceTimer);
+  nativeHeaderGraceUntil = Date.now() + NATIVE_HEADER_START_GRACE_MS;
+  nativeHeaderGraceTimer = setTimeout(() => {
+    nativeHeaderGraceTimer = null;
+    nativeHeaderGraceUntil = 0;
+    if (!usesNativeControls() || !nativeHeaderElement?.classList.contains('visible')) {
+      return;
+    }
+    if (nativeOverlayVisibility() === true) {
+      watchNativeOverlayVisibility();
+    } else {
+      hideNativeMetadataHeader();
+    }
+  }, NATIVE_HEADER_START_GRACE_MS);
+}
+
+function watchNativeOverlayVisibility() {
+  nativeHeaderVisibilityTimer = clearTimer(nativeHeaderVisibilityTimer);
+  if (!usesNativeControls() || !nativeHeaderElement?.classList.contains('visible')) {
+    return;
+  }
+  nativeHeaderVisibilityTimer = setTimeout(() => {
+    const visibility = nativeOverlayVisibility();
+    if (visibility === true) {
+      watchNativeOverlayVisibility();
+    } else if (nativeHeaderGraceUntil > Date.now()) {
+      // WebOS has not exposed its native overlay yet. The grace timer will
+      // decide whether the header should stay visible or be removed.
+      return;
+    } else {
+      hideNativeMetadataHeader();
+    }
+  }, NATIVE_HEADER_WATCH_INTERVAL_MS);
+}
+
+function showNativeMetadataHeader({initial = false} = {}) {
+  if (!usesNativeControls() || !currentPresentation || !nativeHeaderElement) {
+    hideNativeMetadataHeader();
+    return;
+  }
+
   hideTransition();
+  const presentation = receiverCore.nativeHeaderPresentation
+    ? receiverCore.nativeHeaderPresentation(currentPresentation)
+    : transitionPresentation();
+  if (!presentation.title) {
+    hideNativeMetadataHeader();
+    return;
+  }
+
+  nativeHeaderElement.dataset.layout = presentation.layout || 'movie';
+  if (nativeHeaderTitleElement) {
+    nativeHeaderTitleElement.textContent = presentation.title;
+  }
+  if (nativeHeaderSubtitleElement) {
+    nativeHeaderSubtitleElement.textContent = presentation.subtitle;
+    nativeHeaderSubtitleElement.hidden = !presentation.subtitle;
+  }
+  if (nativeHeaderArtworkElement) {
+    nativeHeaderArtworkElement.hidden = !presentation.artworkUrl;
+    if (presentation.artworkUrl) {
+      nativeHeaderArtworkElement.src = presentation.artworkUrl;
+    }
+  }
+  setLayerVisible(nativeHeaderElement, true);
+  const mode = nativeHeaderVisibilityMode(initial);
+  if (mode === 'follow') {
+    watchNativeOverlayVisibility();
+  } else if (mode === 'grace') {
+    keepNativeHeaderDuringOverlayStartup();
+  } else {
+    hideNativeMetadataHeader();
+  }
 }
 
 function inspectNativeOverlayMutation() {
@@ -273,16 +412,18 @@ function inspectNativeOverlayMutation() {
   if (!usesNativeControls()) {
     return;
   }
-  const nativeOverlay = getNativePlayerOverlay();
-  if (!nativeOverlay) {
+  // WebOS mutates the player tree while its first native overlay frame is
+  // still pending. Do not let those early mutations cancel the start grace.
+  if (nativeHeaderGraceUntil > Date.now() && nativeOverlayVisibility() !== true) {
     return;
   }
-  const style = window.getComputedStyle(nativeOverlay);
-  const isVisible = style.display !== 'none'
-    && style.visibility !== 'hidden'
-    && Number(style.opacity || 1) > 0;
-  if (isVisible) {
+  const mode = nativeHeaderVisibilityMode(false);
+  if (mode === 'follow') {
     showNativeMetadataHeader();
+  } else if (mode === 'grace') {
+    keepNativeHeaderDuringOverlayStartup();
+  } else {
+    hideNativeMetadataHeader();
   }
 }
 
@@ -292,8 +433,7 @@ function installNativeMetadataObserver() {
     return;
   }
   const playerShadowRoot = playerElement?.shadowRoot;
-  const nativeOverlay = getNativePlayerOverlay();
-  if (!playerShadowRoot || !nativeOverlay) {
+  if (!playerShadowRoot) {
     window.setTimeout(installNativeMetadataObserver, 250);
     return;
   }
@@ -302,11 +442,13 @@ function installNativeMetadataObserver() {
       nativeMetadataRaf = requestAnimationFrame(inspectNativeOverlayMutation);
     }
   });
-  nativeMetadataObserver.observe(nativeOverlay, {
+  nativeMetadataObserver.observe(playerShadowRoot, {
     attributes: true,
+    childList: true,
+    subtree: true,
     attributeFilter: ['class', 'style', 'hidden', 'aria-hidden'],
   });
-  inspectNativeOverlayMutation();
+  showNativeMetadataHeader({initial: true});
 }
 
 function installNativePlayerOverlaySuppression() {
@@ -343,8 +485,12 @@ function setControlsUiProfile(profile) {
     hideLoader();
     showControlsOnNextPlayback = false;
     hideTransition();
+    if (currentPresentation) {
+      installNativeMetadataObserver();
+    }
   } else if (profile === CONTROLS_UI_PROFILE.CUSTOM) {
     clearNativeMetadataObserver();
+    hideNativeMetadataHeader();
     installNativePlayerOverlaySuppression();
     if (currentPresentation) {
       showInitialControlsIfReady(true);
@@ -455,10 +601,20 @@ function ensureSubtitleOverrideStyle(root) {
     (root === document ? document.head : root).appendChild(style);
   }
   const foregroundColor = subtitleCssColor(subtitleForegroundColor);
+  const backgroundColor = subtitleCssColor(subtitleBackgroundColor);
   style.textContent = [
-    '.shaka-text-container, .shaka-text-container * {',
+    '.shaka-text-container {',
+    '  background: transparent !important;',
+    '  background-color: transparent !important;',
+    '}',
+    '.shaka-text-container [data-sweet-fit-cue] {',
+    '  top: calc(var(--sweet-cue-top) + var(--sweet-cue-offset)) !important;',
+    '}',
+    '.shaka-text-container * {',
     `  color: ${foregroundColor} !important;`,
     `  -webkit-text-fill-color: ${foregroundColor} !important;`,
+    `  background: ${backgroundColor} !important;`,
+    `  background-color: ${backgroundColor} !important;`,
     `  text-shadow: ${subtitleTextShadow()} !important;`,
     `  font-size: ${subtitleFontSize().toFixed(2)}vh !important;`,
     '  line-height: 1.22 !important;',
@@ -481,9 +637,14 @@ function styleSubtitleTextElement(element) {
     'important');
   const hasText = Array.from(element.childNodes)
     .some(node => node.nodeType === Node.TEXT_NODE && node.textContent.trim());
+  const cueBackground = hasText ? backgroundColor : 'transparent';
   element.style.setProperty(
     'background-color',
-    hasText ? backgroundColor : 'transparent',
+    cueBackground,
+    'important');
+  element.style.setProperty(
+    'background',
+    cueBackground,
     'important');
   if (hasText) {
     element.style.setProperty(
@@ -498,10 +659,70 @@ function styleSubtitleTextElement(element) {
   }
 }
 
+// A horizontal WebVTT cue with line:95% can start near the bottom and
+// grow DOWN off-screen as the receiver font wraps. Don't reposition normal
+// flex cues or override Shaka's horizontal alignment, regions or font style.
+function scheduleSubtitleLayout(container) {
+  if (!container.childElementCount) return;
+  subtitleLayoutQueue.add(container);
+  if (subtitleLayoutFrame !== null) return;
+  subtitleLayoutFrame = requestAnimationFrame(() => {
+    subtitleLayoutFrame = null;
+    const layers = Array.from(subtitleLayoutQueue);
+    subtitleLayoutQueue.clear();
+    const writes = [];
+    let limit;
+    for (const layer of layers) {
+      if (!layer.isConnected) continue;
+      for (const cue of layer.children) {
+        const top = cue.style.top;
+        if (cue.style.position !== 'absolute' || !top || top === 'auto' ||
+            cue.classList.contains('shaka-text-region') ||
+            (cue.style.writingMode || '').startsWith('vertical')) continue;
+        if (limit === undefined) {
+          const viewportHeight = document.documentElement.clientHeight;
+          // A glyph touching the very last scanline may still be cropped by a TV.
+          // Keep a small bottom inset, and a separate gap above our seek bar.
+          limit = viewportHeight - Math.ceil(viewportHeight * 0.03);
+          if (subtitlesLifted && controlsAreVisible()) {
+            const panel = document.getElementById('receiver-pause-content');
+            if (panel) limit = Math.min(limit, panel.getBoundingClientRect().top - Math.ceil(viewportHeight * 0.0125));
+          }
+        }
+        const rect = cue.getBoundingClientRect();
+        if (!rect.height) continue;
+        const old = parseFloat(cue.style.getPropertyValue('--sweet-cue-offset')) || 0;
+        const bottom = rect.bottom - old;
+        const offset = bottom > limit
+          ? Math.min(0, Math.max(Math.ceil(old - rect.top), Math.floor(limit - bottom)))
+          : 0;
+        if (offset !== old || (offset && top !== cue.style.getPropertyValue('--sweet-cue-top'))) {
+          writes.push({cue, top, offset});
+        }
+        // Only while the existing control-bar lift is animating; never poll
+        // from the media clock. Read all bounds before writing any offsets.
+        if (performance.now() < (subtitleLiftUntil.get(layer) || 0)) scheduleSubtitleLayout(layer);
+      }
+    }
+    for (const {cue, top, offset} of writes) {
+      if (offset) {
+        cue.style.setProperty('--sweet-cue-top', top);
+        cue.style.setProperty('--sweet-cue-offset', offset + 'px');
+        cue.setAttribute('data-sweet-fit-cue', '');
+      } else {
+        cue.removeAttribute('data-sweet-fit-cue');
+        cue.style.removeProperty('--sweet-cue-top');
+        cue.style.removeProperty('--sweet-cue-offset');
+      }
+    }
+  });
+}
+
 function styleSubtitleContainer(container) {
   const transform = subtitlesLifted ? 'translateY(-30vh)' : 'translateY(-7vh)';
   if (container.style.getPropertyValue('transform') !== transform) {
     container.style.setProperty('transform', transform, 'important');
+    subtitleLiftUntil.set(container, performance.now() + 200);
   }
   if (!container.style.getPropertyValue('transition')) {
     container.style.setProperty(
@@ -514,6 +735,7 @@ function styleSubtitleContainer(container) {
   }
   styleSubtitleTextElement(container);
   container.querySelectorAll('*').forEach(styleSubtitleTextElement);
+  scheduleSubtitleLayout(container);
 }
 
 function styleSubtitleContainersInRoot(root) {
@@ -568,7 +790,9 @@ function observeSubtitleUiRoot(root) {
 }
 
 function setSubtitlesLifted(lifted) {
-  subtitlesLifted = Boolean(lifted);
+  const next = Boolean(lifted);
+  if (subtitlesLifted === next) return;
+  subtitlesLifted = next;
   document.documentElement.classList.toggle('subtitles-lifted', subtitlesLifted);
   applySubtitleViewportPosition();
 }
@@ -585,9 +809,14 @@ function installSubtitleUiPositioning() {
   visitOpenRoots(document, observeSubtitleUiRoot);
 }
 
-// A Web Receiver runs in the Chromecast/TV browser. navigator.language is
-// therefore the receiver device locale, independent of the sender phone.
-const receiverLocale = (navigator.language || 'en').toLowerCase();
+// The site selects the receiver UI language. A legacy sender or an unrecognised
+// language must yield English, even on a TV configured in another language.
+let receiverLocale = 'en';
+let displayedErrorCode = null;
+const closeLabels = {en:'Close',sq:'Mbylle',bs:'Zatvorite',bg:'Затваряне',hr:'Zatvoriti',
+  cs:'Zavřít',et:'Sulge',el:'Κλείσε',hu:'Bezárás',lv:'Aizvērt',lt:'Uždaryti',
+  mk:'Затворете',pl:'Zamknij',ro:'Închide',ru:'Закрыть',sr:'Zatvorite',sk:'Zavrieť',
+  sl:'Zapri',uk:'Закрити'};
 const translations = {
   en: {
     connecting: 'Connecting to TV', loading: 'Loading', buffering: 'Buffering',
@@ -865,9 +1094,10 @@ const seekControlLabels = {
   sq: ['30 sek.\npas', '30 sek.\npara'],
   lv: ['30 sek.\natpakaļ', '30 sek.\nuz priekšu'],
   et: ['30 sek.\ntagasi', '30 sek.\nedasi'],
-  el: ['30 δευτ.\nπίσω', '30 δευτ.\nμπροστά'],
+  el: ['30 δευ\nπίσω', '30 δευ\nμπροστά'],
   lt: ['30 sek.\natgal', '30 sek.\nį priekį'],
-  sr: ['30 sek.\nnazad', '30 sek.\nnapred'],
+  sr: ['30 sek\nnazad', '30 sek\nnapred'],
+  'sr-ME': ['30 sek.\nnazad', '30 sek.\nnapred'],
   mk: ['30 сек.\nнаназад', '30 сек.\nнапред'],
   bs: ['30 sek.\nnazad', '30 sek.\nnaprijed'],
   sl: ['30 sek.\nnazaj', '30 sek.\nnaprej'],
@@ -897,14 +1127,46 @@ const playbackControlLabels = {
   hr: ['Reproduciraj', 'Pauza'],
 };
 
+// Kept in the same locale set as the transport labels. Picture mode names
+// describe the video frame, not the size of the TV controls.
+const videoSettingKeys = ['speed', 'picture', 'fit', 'fill', 'fixed-width', 'fixed-height'];
+const videoSettingLabels = {
+  en: ['Speed', 'Screen size', 'Fit', 'Stretch', 'Fit to width', 'Fit to height'],
+  uk: ['Швидкість', 'Розмір екрана', 'Вписати', 'Розтягнути', 'За шириною', 'За висотою'],
+  ru: ['Скорость', 'Размер экрана', 'Вписать', 'Растянуть', 'По ширине', 'По высоте'],
+  sk: ['Rýchlosť', 'Veľkosť obrazu', 'Prispôsobiť', 'Roztiahnuť', 'Podľa šírky', 'Podľa výšky'],
+  cs: ['Rychlost', 'Velikost obrazu', 'Přizpůsobit', 'Roztáhnout', 'Podle šířky', 'Podle výšky'],
+  hu: ['Sebesség', 'Képméret', 'Igazítás', 'Nyújtás', 'Szélességhez igazítás', 'Magassághoz igazítás'],
+  bg: ['Скорост', 'Размер на екрана', 'Побиране', 'Разтягане', 'По ширина', 'По височина'],
+  pl: ['Prędkość', 'Rozmiar obrazu', 'Dopasuj', 'Rozciągnij', 'Do szerokości', 'Do wysokości'],
+  ro: ['Viteză', 'Dimensiune imagine', 'Încadrare', 'Întindere', 'După lățime', 'După înălțime'],
+  az: ['Sürət', 'Ekran ölçüsü', 'Sığdır', 'Dart', 'Eninə görə', 'Hündürlüyünə görə'],
+  sq: ['Shpejtësia', 'Madhësia e ekranit', 'Përshtat', 'Shtrij', 'Sipas gjerësisë', 'Sipas lartësisë'],
+  lv: ['Ātrums', 'Attēla izmērs', 'Ietilpināt', 'Izstiept', 'Pēc platuma', 'Pēc augstuma'],
+  et: ['Kiirus', 'Pildi suurus', 'Mahuta', 'Venita', 'Laiuse järgi', 'Kõrguse järgi'],
+  el: ['Ταχύτητα', 'Μέγεθος εικόνας', 'Προσαρμογή', 'Τέντωμα', 'Κατά πλάτος', 'Κατά ύψος'],
+  lt: ['Greitis', 'Vaizdo dydis', 'Sutalpinti', 'Ištempti', 'Pagal plotį', 'Pagal aukštį'],
+  sr: ['Brzina', 'Veličina slike', 'Uklopi', 'Razvuci', 'Po širini', 'Po visini'],
+  mk: ['Брзина', 'Големина на слика', 'Вклопи', 'Растегни', 'По ширина', 'По висина'],
+  bs: ['Brzina', 'Veličina slike', 'Uklopi', 'Razvuci', 'Po širini', 'Po visini'],
+  sl: ['Hitrost', 'Velikost slike', 'Prilagodi', 'Raztegni', 'Po širini', 'Po višini'],
+  hr: ['Brzina', 'Veličina slike', 'Prilagodi', 'Rastegni', 'Po širini', 'Po visini'],
+};
+
+function formatReceiverSpeed(value) {
+  return String(value) + '×';
+}
+
 function translate(key) {
   const language = receiverLocale.split('-')[0];
+  const settingIndex = videoSettingKeys.indexOf(key);
+  if (settingIndex >= 0) return (videoSettingLabels[language] || videoSettingLabels.en)[settingIndex];
   return (translations[language] || translations.en)[key] || translations.en[key];
 }
 
 function seekControlLabel(direction) {
   const language = receiverLocale.split('-')[0];
-  const labels = seekControlLabels[language] || seekControlLabels.en;
+  const labels = seekControlLabels[receiverLocale] || seekControlLabels[language] || seekControlLabels.en;
   return labels[direction < 0 ? 0 : 1];
 }
 
@@ -936,6 +1198,26 @@ function qualityIconPath(maxHeight) {
 
 document.documentElement.lang = receiverLocale;
 
+function setReceiverUiLanguage(value, refresh = false) {
+  const next = receiverCore.resolveUiLanguage(value);
+  if (next === receiverLocale) return;
+  receiverLocale = next;
+  document.documentElement.lang = next;
+  optionsCloseElement?.setAttribute('aria-label', closeLabels[next.split('-')[0]] || closeLabels.en);
+  if (!refresh || !currentPresentation) return;
+  // Language alone must not trigger LOAD, a seek or a track selection.
+  pausePresentationRenderKey = controlAvailabilityRenderKey = optionsRenderKey = '';
+  updatePausePresentation();
+  updateControlAvailability();
+  updateControlLabels();
+  if (isOptionsVisible()) renderOptions();
+  if (transitionBadgeElement) transitionBadgeElement.textContent = presentationBadge();
+  if (endMetaElement) endMetaElement.textContent = translate('finished');
+  if (loaderLabelElement) loaderLabelElement.textContent = translate('loading');
+  if (errorElement?.classList.contains('visible')) renderErrorText(displayedErrorCode);
+  clearSettingFeedback();
+}
+
 function sendReceiverMessage(payload) {
   try {
     context.sendCustomMessage(TRACKS_CHANNEL, undefined, payload);
@@ -963,6 +1245,7 @@ function hideReceiverStatus() {
 function setLayerVisible(element, visible) {
   if (element && element.classList.contains('visible') !== visible) {
     element.classList.toggle('visible', visible);
+    if (element === pauseElement) element.setAttribute('aria-hidden', String(!visible));
   }
 }
 
@@ -1004,6 +1287,27 @@ function formatSeekTime(totalSeconds) {
   ].map(part => String(part).padStart(2, '0')).join(':');
 }
 
+let recordingClockZone;
+let recordingClockFormatter;
+function formatTimelineTime(position) {
+  const epoch = receiverCore.recordingClockEpoch?.(currentPresentation, position);
+  if (epoch == null) return formatSeekTime(position);
+  const zone = currentPresentation.epgTimeZone;
+  if (zone !== recordingClockZone) {
+    recordingClockZone = zone;
+    try {
+      recordingClockFormatter = new Intl.DateTimeFormat('en-GB', {
+        timeZone: zone || undefined, hour: '2-digit', minute: '2-digit',
+        second: '2-digit', hourCycle: 'h23',
+      });
+    } catch (_) {
+      recordingClockFormatter = null;
+    }
+  }
+  const date = new Date(epoch * 1000);
+  return recordingClockFormatter?.format(date) ?? formatClockTime(date);
+}
+
 function secureMediaUrl(value) {
   if (!value || typeof value !== 'string') {
     return '';
@@ -1029,6 +1333,28 @@ function sweetPlaybackData(value) {
   return data.sweetPlayback && typeof data.sweetPlayback === 'object'
     ? data.sweetPlayback
     : data;
+}
+
+function applyExplicitHlsPackaging(media, customData) {
+  const packaging = receiverCore.resolveHlsPackaging
+    ? receiverCore.resolveHlsPackaging(customData)
+    : {
+      segmentFormat: String(customData?.hlsSegmentFormat || '').toUpperCase(),
+      videoSegmentFormat: String(customData?.hlsVideoSegmentFormat || '').toUpperCase(),
+    };
+  if (packaging?.segmentFormat === 'FMP4'
+      && packaging.videoSegmentFormat === 'FMP4') {
+    media.hlsSegmentFormat = cast.framework.messages.HlsSegmentFormat.FMP4;
+    media.hlsVideoSegmentFormat = cast.framework.messages.HlsVideoSegmentFormat.FMP4;
+    return true;
+  }
+  if (packaging?.segmentFormat === 'TS'
+      && packaging.videoSegmentFormat === 'MPEG2_TS') {
+    media.hlsSegmentFormat = cast.framework.messages.HlsSegmentFormat.TS;
+    media.hlsVideoSegmentFormat = cast.framework.messages.HlsVideoSegmentFormat.MPEG2_TS;
+    return true;
+  }
+  return false;
 }
 
 function contentKeyFor(media, customData = {}) {
@@ -1078,6 +1404,12 @@ function normalizedQualityOptions(options) {
   return normalized;
 }
 
+function hasMultipleQualityOptions() {
+  return receiverCore.hasMultipleVideoQualities?.(
+    currentPresentation?.qualityOptions,
+  ) === true;
+}
+
 function presentationFor(media, customData = {}) {
   const metadata = media?.metadata || {};
   // Standard MediaMetadata is deliberately artwork-only so native Cast
@@ -1108,6 +1440,9 @@ function presentationFor(media, customData = {}) {
     : (previousPresentation?.maxHeight ?? -1);
   return {
     contentKey,
+    loadId: Number.isFinite(Number(customData.loadId))
+      ? Number(customData.loadId)
+      : null,
     title,
     subtitle: customData.seriesSubtitle
       || customData.subtitle
@@ -1118,9 +1453,9 @@ function presentationFor(media, customData = {}) {
       || metadataImage(metadata)
       || previousPresentation?.artworkUrl
       || '',
-    isLive: hasOwn(customData, 'isLive')
-      ? Boolean(customData.isLive)
-      : Boolean(previousPresentation?.isLive),
+    isLive: media?.streamType === cast.framework.messages.StreamType.LIVE
+      || customData.contentKind === 'live' || (hasOwn(customData, 'isLive')
+        ? Boolean(customData.isLive) : Boolean(previousPresentation?.isLive)),
     isRecording: hasOwn(customData, 'isRecording')
       ? Boolean(customData.isRecording)
       : Boolean(previousPresentation?.isRecording),
@@ -1139,6 +1474,7 @@ function presentationFor(media, customData = {}) {
     programmeStart: Number(customData.programmeStart)
       || previousPresentation?.programmeStart
       || 0,
+    epgTimeZone: String(customData.epgTimeZone || previousPresentation?.epgTimeZone || ''),
     programmeEnd: Number(customData.programmeEnd)
       || previousPresentation?.programmeEnd
       || 0,
@@ -1180,6 +1516,17 @@ function presentationFor(media, customData = {}) {
       ? Number(customData.selectedSubtitleId)
       : previousTracks.subtitleId,
   };
+}
+
+function suppressNativeOverlayText(media) {
+  if (!usesNativeControls() || !media?.metadata) {
+    return;
+  }
+
+  const metadata = receiverCore.nativeOverlayMetadata
+    ? receiverCore.nativeOverlayMetadata(media.metadata)
+    : {...media.metadata, title: '', subtitle: ''};
+  Object.assign(media.metadata, metadata);
 }
 
 function formatProgrammeTime(epochSeconds) {
@@ -1397,6 +1744,7 @@ function scheduleTransitionHide(delay = 1500) {
 }
 
 function hidePause() {
+  clearSettingFeedback();
   controlsTimer = clearTimer(controlsTimer);
   hideOptions();
   setLayerVisible(pauseElement, false);
@@ -1473,14 +1821,15 @@ function updateControlAvailability() {
   const seekable = !isLive
     && Number.isFinite(duration)
     && duration > 0;
-  const qualityCount = (currentPresentation?.qualityOptions || []).length;
   const availability = {
     rewind: seekable,
     play: true,
     forward: seekable,
     audio: audioTrackCatalog.length > 1,
     subtitles: subtitleTrackCatalog.length > 0,
-    quality: qualityCount > 1 || (isLive && qualityCount > 0),
+    quality: hasMultipleQualityOptions(),
+    picture: canChangeReceiverPictureMode(),
+    speed: canChangeReceiverPlaybackRate(),
   };
   const nextRenderKey = JSON.stringify({
     availability,
@@ -1513,7 +1862,7 @@ function updateControlAvailability() {
   if (settingControls) {
     settingControls.hidden = !availability.audio
       && !availability.subtitles
-      && !availability.quality;
+      && !availability.quality && !availability.picture && !availability.speed;
   }
   pauseElement?.classList.toggle('live-controls', isLive);
   pauseElement?.classList.toggle('transport-only', Boolean(settingControls?.hidden));
@@ -1600,10 +1949,10 @@ function updatePauseProgress(positionOverride = null, durationOverride = null) {
   const roundedPercentage = Math.round(percentage * 10) / 10;
   const timeLabel = isLive
     ? formatClockTime()
-    : (boundedDuration > 0 ? formatSeekTime(position) : presentationBadge());
+    : (boundedDuration > 0 ? formatTimelineTime(position) : presentationBadge());
   const durationLabel = isLive
     ? ''
-    : (boundedDuration > 0 ? formatSeekTime(boundedDuration) : '');
+    : (boundedDuration > 0 ? formatTimelineTime(boundedDuration) : '');
   const renderKey = [
     roundedPercentage,
     isLive,
@@ -1642,6 +1991,9 @@ function schedulePauseProgressUpdate() {
 }
 
 function updateControlLabels() {
+  if (pictureLabelElement) pictureLabelElement.textContent = translate('picture');
+  if (speedLabelElement) speedLabelElement.textContent = translate('speed');
+  if (speedValueElement) speedValueElement.textContent = formatReceiverSpeed(getReceiverPlaybackRate());
   if (rewindLabelElement) {
     rewindLabelElement.textContent = seekControlLabel(-1);
   }
@@ -1788,6 +2140,9 @@ function applySubtitleStyle(markDirty = true, notifySender = markDirty) {
     const manager = playerManager.getTextTracksManager();
     manager.setTextTrackStyle(buildReceiverSubtitleStyle());
     applySubtitleViewportPosition();
+    // CAF/Shaka can recreate cue nodes on the next frame after the native
+    // TextTrackStyle call. Re-apply the receiver theme after that update too.
+    window.requestAnimationFrame(applySubtitleViewportPosition);
     if (notifySender) {
       notifySubtitleStyleApplied();
     }
@@ -1905,32 +2260,23 @@ function applySubtitlePreset(preset) {
   applyReceiverOwnedSubtitleStyle();
 }
 
-function lockLocalSubtitleSelection(subtitleId) {
-  localSubtitleSelectionLock = {
-    subtitleId,
-    contentKey: currentPresentation?.contentKey || '',
-    expiresAt: Date.now() + LOCAL_SUBTITLE_SELECTION_LOCK_MS,
-  };
-}
-
-function shouldIgnoreSenderSubtitleSelection(subtitleId) {
-  if (!localSubtitleSelectionLock
-      || Date.now() > localSubtitleSelectionLock.expiresAt
-      || localSubtitleSelectionLock.contentKey
-        !== (currentPresentation?.contentKey || '')) {
-    localSubtitleSelectionLock = null;
-    return false;
+function applySenderSubtitleStyle(message) {
+  const appearance = receiverCore.resolveSubtitleAppearance?.(message);
+  if (!appearance) {
+    return;
   }
-  if (sameTrackId(localSubtitleSelectionLock.subtitleId, subtitleId)) {
-    localSubtitleSelectionLock = null;
-    return false;
+  const size = SUBTITLE_SIZE_OPTIONS.find(option => option.sampleClass === appearance.size);
+  const preset = SUBTITLE_STYLE_PRESETS.find(option => option.id === appearance.style);
+  if (!size || !preset) {
+    return;
   }
-  return true;
+  subtitleFontScale = size.value;
+  applySubtitlePreset(preset);
 }
 
 function optionItems(section = menuSection) {
   if (section === 'audio') {
-    const activeId = playerManager.getAudioTracksManager().getActiveId();
+    const activeId = receiverCore.trackIdOrNone(playerManager.getAudioTracksManager().getActiveId());
     return audioTrackCatalog.map(track => ({
       id: track.trackId,
       kind: 'audio-track',
@@ -2003,7 +2349,7 @@ function optionItems(section = menuSection) {
   return (currentPresentation?.qualityOptions || []).map(option => ({
     id: option.maxHeight,
     kind: 'quality',
-    label: option.label,
+    label: option.maxHeight < 0 ? translate('auto') : option.label,
     selected: option.maxHeight === currentPresentation.maxHeight
       || (option.maxHeight < 0 && currentPresentation.maxHeight < 0),
   }));
@@ -2161,8 +2507,7 @@ function hasOptionsForSection(section) {
     return subtitleTrackCatalog.length > 0;
   }
   if (section === 'quality') {
-    const qualityCount = (currentPresentation?.qualityOptions || []).length;
-    return qualityCount > 1 || (currentPresentation?.isLive && qualityCount > 0);
+    return hasMultipleQualityOptions();
   }
   return false;
 }
@@ -2275,7 +2620,7 @@ function activeTrackSelection() {
     const audioId = playerManager.getAudioTracksManager().getActiveId();
     const subtitleIds = playerManager.getTextTracksManager().getActiveIds();
     return {
-      audioId: Number.isFinite(Number(audioId)) ? Number(audioId) : -1,
+      audioId: receiverCore.trackIdOrNone(audioId),
       subtitleId: Array.isArray(subtitleIds) && subtitleIds.length > 0
         ? Number(subtitleIds[0])
         : -1,
@@ -2294,6 +2639,7 @@ function notifyTrackSelection(requestedSelection = null) {
   sendReceiverMessage({
     type: 'track-selection',
     contentKey: currentPresentation?.contentKey || '',
+    loadId: currentPresentation?.loadId ?? null,
     ...selection,
   });
 }
@@ -2304,28 +2650,35 @@ function applySelectedOption() {
     return;
   }
   let returnControl = '';
+  const generation = controlsGeneration;
   if (item.kind === 'audio-track') {
     playerManager.getAudioTracksManager().setActiveById(item.id);
     if (currentPresentation) {
       currentPresentation.selectedAudioId = Number(item.id);
     }
-    setTimeout(() => notifyTrackSelection({
-      audioId: Number(item.id),
-      subtitleId: currentPresentation?.selectedSubtitleId ?? -1,
-    }), 0);
+    setTimeout(() => {
+      if (generation !== controlsGeneration) return;
+      notifyTrackSelection({
+        audioId: Number(item.id),
+        subtitleId: currentPresentation?.selectedSubtitleId ?? -1,
+      });
+    }, 0);
     returnControl = 'audio';
   } else if (item.kind === 'subtitle-track') {
     const subtitleId = item.id < 0 ? -1 : Number(item.id);
     if (currentPresentation) {
       currentPresentation.selectedSubtitleId = subtitleId;
     }
-    lockLocalSubtitleSelection(subtitleId);
+    localSubtitleSelectionGuard.remember(subtitleId, controlsGeneration);
     setActiveSubtitleIds(subtitleId < 0 ? [] : [subtitleId]);
     scheduleTrackSelectionRestore();
-    setTimeout(() => notifyTrackSelection({
-      audioId: currentPresentation?.selectedAudioId ?? -1,
-      subtitleId,
-    }), 0);
+    setTimeout(() => {
+      if (generation !== controlsGeneration) return;
+      notifyTrackSelection({
+        audioId: currentPresentation?.selectedAudioId ?? -1,
+        subtitleId,
+      });
+    }, 0);
     returnControl = 'subtitles';
   } else if (item.kind === 'subtitle-size') {
     subtitleFontScale = item.value;
@@ -2341,6 +2694,7 @@ function applySelectedOption() {
     const request = {
       type: 'quality-request',
       contentKey: currentPresentation?.contentKey || '',
+      loadId: currentPresentation?.loadId ?? null,
       maxHeight: item.id,
       positionMs: Math.round(playerManager.getCurrentTimeSec() * 1000),
       audioId: tracks.audioId,
@@ -2353,6 +2707,7 @@ function applySelectedOption() {
     pendingControlAfterLoad = {
       control: 'quality',
       contentKey: currentPresentation.contentKey,
+      failedLoads: 0,
       maxHeight: item.id,
       loadObserved: false,
       expiresAt: Date.now() + 60000,
@@ -2377,6 +2732,12 @@ function showError(code) {
   hideTransition();
   hidePause();
   hideSeekPreview();
+  displayedErrorCode = code;
+  renderErrorText(code);
+  setLayerVisible(errorElement, true);
+}
+
+function renderErrorText(code) {
   if (errorTitleElement) {
     errorTitleElement.textContent = translate('cannotPlay');
   }
@@ -2386,7 +2747,6 @@ function showError(code) {
   if (errorCodeElement) {
     errorCodeElement.textContent = `${translate('code')}: ${code}`;
   }
-  setLayerVisible(errorElement, true);
 }
 
 function hideEnd() {
@@ -2398,7 +2758,7 @@ function showEnd() {
   hideTransition();
   hidePause();
   hideSeekPreview();
-  hideIdle();
+  hideIdle({immediate: true});
   hideError();
   if (endArtworkElement) {
     endArtworkElement.hidden = !currentPresentation?.artworkUrl;
@@ -2563,8 +2923,9 @@ function applyThumbnailCrop(cue) {
   crop = crop || [0, 0, seekImageElement.naturalWidth, seekImageElement.naturalHeight];
   const [x, y, width, height] = crop;
   if (!width || !height) {
+    seekFrameElement.hidden = true;
     seekImageElement.style.display = 'none';
-    return;
+    return false;
   }
   const scale = Math.min(SEEK_PREVIEW_WIDTH / width, SEEK_PREVIEW_HEIGHT / height);
   seekFrameElement.style.width = `${Math.round(width * scale)}px`;
@@ -2574,6 +2935,7 @@ function applyThumbnailCrop(cue) {
   seekImageElement.style.left = `${Math.round(-x * scale)}px`;
   seekImageElement.style.top = `${Math.round(-y * scale)}px`;
   seekImageElement.style.display = 'block';
+  seekFrameElement.hidden = false;
   if (!thumbnailRenderReported) {
     thumbnailRenderReported = true;
     sendReceiverMessage({
@@ -2584,28 +2946,44 @@ function applyThumbnailCrop(cue) {
       cueCount: thumbnailCues.length,
     });
   }
+  return true;
 }
 
 function renderThumbnailCue(cue) {
   if (!seekImageElement || !seekFrameElement) {
-    return;
+    return false;
   }
   if (!cue?.imageUrl) {
     thumbnailRenderKey = '';
     seekFrameElement.hidden = true;
     seekImageElement.style.display = 'none';
-    return;
+    return false;
   }
   const cropKey = Array.isArray(cue.crop) ? cue.crop.join(',') : cue.spriteFrame;
   const renderKey = `${cue.imageUrl}|${cropKey ?? 'full'}`;
   if (thumbnailRenderKey === renderKey && seekImageElement.style.display !== 'none') {
-    return;
+    return true;
   }
   thumbnailRenderKey = renderKey;
-  seekFrameElement.hidden = false;
-  seekImageElement.onload = () => applyThumbnailCrop(cue);
+  seekFrameElement.hidden = true;
+  seekImageElement.style.display = 'none';
+  seekImageElement.onload = () => {
+    if (thumbnailRenderKey !== renderKey || !applyThumbnailCrop(cue)) {
+      return;
+    }
+    // The time label is meaningful only together with an actual preview frame.
+    if (Number.isFinite(previewSeekPosition)) {
+      showSeekPreview(previewSeekPosition, false);
+    }
+  };
   seekImageElement.onerror = () => {
+    if (thumbnailRenderKey !== renderKey) {
+      return;
+    }
+    thumbnailRenderKey = '';
+    seekFrameElement.hidden = true;
     seekImageElement.style.display = 'none';
+    seekPreviewElement?.classList.remove('visible');
     if (!thumbnailRenderReported) {
       thumbnailRenderReported = true;
       sendReceiverMessage({
@@ -2619,16 +2997,20 @@ function renderThumbnailCue(cue) {
   };
   if (seekImageElement.dataset.sourceUrl === cue.imageUrl
       && seekImageElement.complete && seekImageElement.naturalWidth > 0) {
-    applyThumbnailCrop(cue);
-    return;
+    return applyThumbnailCrop(cue);
   }
   seekImageElement.dataset.sourceUrl = cue.imageUrl;
   seekImageElement.src = cue.imageUrl;
+  return false;
 }
 
 function showSeekPreview(positionSeconds, autoHide = false, durationOverride = null) {
   if (!usesCustomControls()) {
     return;
+  }
+  if (isOptionsVisible()) {
+    hideOptions();
+    showPause(true);
   }
   const position = Math.max(0, Number(positionSeconds) || 0);
   previewSeekPosition = position;
@@ -2638,10 +3020,14 @@ function showSeekPreview(positionSeconds, autoHide = false, durationOverride = n
     : playerManager.getDurationSec();
   updatePauseProgress(position, duration);
   if (seekTimeElement) {
-    seekTimeElement.textContent = formatSeekTime(position);
+    seekTimeElement.textContent = formatTimelineTime(position);
   }
-  renderThumbnailCue(thumbnailCueAt(position));
+  const hasThumbnail = renderThumbnailCue(thumbnailCueAt(position));
   if (seekPreviewElement) {
+    if (!hasThumbnail) {
+      seekPreviewElement.classList.remove('visible');
+      return;
+    }
     if (Number.isFinite(duration) && duration > 0) {
       const ratio = Math.max(0, Math.min(1, position / duration));
       const timelineBounds = timelineBoundsCache;
@@ -2705,6 +3091,7 @@ function resetPresentationLayers() {
   pauseTimelineElement?.classList.remove('scrubbing');
   hideError();
   hideEnd();
+  hideNativeMetadataHeader();
   hidePause();
   hideSeekPreview();
   hideReceiverStatus();
@@ -2715,7 +3102,7 @@ function showLoader(label = translate('loading')) {
   if (controlsUiProfile === CONTROLS_UI_PROFILE.NATIVE) {
     return;
   }
-  if (loaderLabelElement) {
+  if (loaderLabelElement && loaderLabelElement.textContent !== label) {
     loaderLabelElement.textContent = label;
   }
   if (!loaderElement || loaderElement.classList.contains('visible')
@@ -2724,6 +3111,7 @@ function showLoader(label = translate('loading')) {
   }
   loaderDelayTimer = setTimeout(() => {
     loaderDelayTimer = null;
+    syncLoaderIdleLayout();
     loaderElement.classList.add('visible');
   }, LOADER_DELAY_MS);
 }
@@ -2731,8 +3119,18 @@ function showLoader(label = translate('loading')) {
 function hideLoader() {
   loaderDelayTimer = clearTimer(loaderDelayTimer);
   if (loaderElement) {
-    loaderElement.classList.remove('visible');
+    loaderElement.classList.remove('visible', 'with-idle-logo');
   }
+}
+
+function syncLoaderIdleLayout() {
+  if (!loaderElement) {
+    return;
+  }
+  loaderElement.classList.toggle(
+      'with-idle-logo',
+      Boolean(idleElement?.classList.contains('visible')),
+  );
 }
 
 function showIdle() {
@@ -2740,15 +3138,38 @@ function showIdle() {
     clearTimeout(idleTimer);
     idleTimer = null;
   }
-  if (idleLabelElement) {
-    idleLabelElement.textContent = translate('waiting');
+  if (idleHideTimer !== null) {
+    clearTimeout(idleHideTimer);
+    idleHideTimer = null;
   }
+  idleVisibleSince = 0;
+  idleHideRequested = false;
   hideTransition();
   hidePause();
   hideSeekPreview();
   hideEnd();
   if (idleElement) {
-    idleElement.classList.add('visible');
+    if (idleRevealFrame !== null) {
+      cancelAnimationFrame(idleRevealFrame);
+      idleRevealFrame = null;
+    }
+
+    // Do not add the visible state in the same render frame as receiver start.
+    // CAF otherwise paints the logo at full opacity and skips the fade-in.
+    idleElement.classList.remove('visible');
+    void idleElement.offsetWidth;
+    idleRevealFrame = requestAnimationFrame(() => {
+      idleRevealFrame = requestAnimationFrame(() => {
+        idleRevealFrame = null;
+        idleElement.classList.add('visible');
+        syncLoaderIdleLayout();
+        idleVisibleSince = Date.now();
+        if (idleHideRequested) {
+          idleHideRequested = false;
+          hideIdle();
+        }
+      });
+    });
   }
 }
 
@@ -2758,6 +3179,9 @@ function enterStoppedState() {
   presentationTerminalGuardUntil = 0;
   pendingControlAfterLoad = null;
   currentPresentation = null;
+  requestedPlaybackRate = 1;
+  receiverPictureMode = 'fit';
+  observeReceiverVideo(null);
   hideLoader();
   resetPresentationLayers();
   showIdle();
@@ -2784,14 +3208,54 @@ function stopPlaybackFromRemote() {
   }, 120);
 }
 
-function hideIdle() {
+function hideIdle({immediate = false} = {}) {
   if (idleTimer !== null) {
     clearTimeout(idleTimer);
     idleTimer = null;
   }
-  if (idleElement) {
-    idleElement.classList.remove('visible');
+  if (!idleElement) {
+    return;
   }
+
+  const hide = () => {
+    if (idleRevealFrame !== null) {
+      cancelAnimationFrame(idleRevealFrame);
+      idleRevealFrame = null;
+    }
+    idleHideTimer = null;
+    idleVisibleSince = 0;
+    idleHideRequested = false;
+    idleElement.classList.remove('visible');
+    // Keep the loader hidden until the idle-logo fade has completely finished.
+    setTimeout(syncLoaderIdleLayout, 430);
+  };
+
+  if (immediate) {
+    if (idleHideTimer !== null) {
+      clearTimeout(idleHideTimer);
+      idleHideTimer = null;
+    }
+    hide();
+    return;
+  }
+
+  if (idleRevealFrame !== null
+      || !idleElement.classList.contains('visible')
+      || idleVisibleSince === 0) {
+    idleHideRequested = true;
+    return;
+  }
+
+  const remaining = IDLE_MIN_VISIBLE_MS - (Date.now() - idleVisibleSince);
+  if (remaining <= 0) {
+    hide();
+    return;
+  }
+
+  if (idleHideTimer !== null) {
+    clearTimeout(idleHideTimer);
+  }
+  idleHideTimer = setTimeout(hide, remaining);
 }
 
 function scheduleIdle() {
@@ -2850,6 +3314,7 @@ function sendTrackCatalog() {
     sendReceiverMessage({
       type: 'tracks',
       contentKey: currentPresentation?.contentKey || '',
+      loadId: currentPresentation?.loadId ?? null,
       audio: audioTracks,
       subtitles: subtitleTracks,
       audioId: reportedAudioId,
@@ -2878,7 +3343,7 @@ function restoreRequestedTrackSelection() {
 
     if (Number.isFinite(requestedAudioId) && requestedAudioId >= 0) {
       if (audioManager.getTrackById(requestedAudioId)) {
-        if (!sameTrackId(audioManager.getActiveId(), requestedAudioId)) {
+        if (receiverCore.trackIdOrNone(audioManager.getActiveId()) !== requestedAudioId) {
           audioManager.setActiveById(requestedAudioId);
         }
       } else {
@@ -2940,8 +3405,8 @@ function scheduleTrackSelectionRestore() {
 
 function applyTrackSelection(message) {
   if (hasOwn(message, 'audioId')) {
-    const audioId = Number(message.audioId);
-    if (Number.isFinite(audioId) && audioId >= 0) {
+    const audioId = receiverCore.trackIdOrNone(message.audioId);
+    if (audioId >= 0) {
       playerManager.getAudioTracksManager().setActiveById(audioId);
       if (currentPresentation) {
         currentPresentation.selectedAudioId = audioId;
@@ -2949,10 +3414,8 @@ function applyTrackSelection(message) {
     }
   }
   if (hasOwn(message, 'subtitleId')) {
-    const subtitleId = Number(message.subtitleId);
-    const normalizedSubtitleId =
-      Number.isFinite(subtitleId) && subtitleId >= 0 ? subtitleId : -1;
-    if (shouldIgnoreSenderSubtitleSelection(normalizedSubtitleId)) {
+    const normalizedSubtitleId = receiverCore.trackIdOrNone(message.subtitleId);
+    if (localSubtitleSelectionGuard.shouldIgnore(normalizedSubtitleId, controlsGeneration)) {
       console.info(
         '[SWEET Receiver] Ignoring stale sender subtitle selection',
         normalizedSubtitleId);
@@ -2998,8 +3461,84 @@ function applyQualityCatalog(message) {
 }
 
 function messageMatchesCurrentContent(message) {
-  const contentKey = String(message?.contentKey || '');
-  return !contentKey || contentKey === currentPresentation?.contentKey;
+  return receiverCore.messageMatchesPlayback(message, currentPresentation);
+}
+
+function receiverVideo() {
+  return receiverCore.findReceiverVideo(playerElement);
+}
+
+function getReceiverPlaybackRates() { return RECEIVER_PLAYBACK_RATES; }
+function getReceiverPictureModes() { return RECEIVER_PICTURE_MODES; }
+function getReceiverPictureMode() { return receiverPictureMode; }
+function getReceiverPlaybackRate() { return receiverVideo()?.playbackRate ?? 1; }
+function canChangeReceiverPlaybackRate() {
+  return receiverCore.allowsPlaybackRate(currentPresentation) && Boolean(receiverVideo());
+}
+function canChangeReceiverPictureMode() {
+  return Boolean(currentPresentation && receiverVideo());
+}
+
+function reportPlaybackRate() {
+  if (!currentPresentation || !receiverVideo()) return;
+  updateControlLabels();
+  sendReceiverMessage({
+    type: 'playback-rate-changed',
+    contentKey: currentPresentation?.contentKey || '',
+    loadId: currentPresentation?.loadId ?? null,
+    playbackRate: getReceiverPlaybackRate(),
+  });
+}
+
+function applyRequestedPlaybackRate() {
+  const media = receiverVideo();
+  if (!media || !currentPresentation) return false;
+  const applied = receiverCore.applyPlaybackRate(media, requestedPlaybackRate);
+  if (!applied) requestedPlaybackRate = media.playbackRate;
+  reportPlaybackRate();
+  return applied;
+}
+
+function setReceiverPlaybackRate(rate) {
+  if (!canChangeReceiverPlaybackRate() || !Number.isFinite(rate) || rate < 0.25 || rate > 2) return false;
+  requestedPlaybackRate = rate;
+  return applyRequestedPlaybackRate();
+}
+
+function applyReceiverPictureMode() {
+  const video = receiverVideo();
+  if (!video || !currentPresentation) return false;
+  const fit = receiverCore.pictureObjectFit(receiverPictureMode, video.videoWidth, video.videoHeight,
+      video.clientWidth, video.clientHeight);
+  video.style.objectFit = fit;
+  return video.style.objectFit === fit;
+}
+
+function observeReceiverVideo(next) {
+  if (next === observedVideo) return;
+  if (observedVideo) {
+    observedVideo.removeEventListener('loadedmetadata', applyReceiverPictureMode);
+    observedVideo.removeEventListener('resize', applyReceiverPictureMode);
+    observedVideo.removeEventListener('ratechange', reportPlaybackRate);
+    pictureResizeObserver?.disconnect();
+    window.removeEventListener('resize', applyReceiverPictureMode);
+  }
+  observedVideo = next;
+  if (!next) return;
+  next.addEventListener('loadedmetadata', applyReceiverPictureMode);
+  next.addEventListener('resize', applyReceiverPictureMode);
+  next.addEventListener('ratechange', reportPlaybackRate);
+  if (typeof ResizeObserver === 'function') {
+    if (!pictureResizeObserver) pictureResizeObserver = new ResizeObserver(applyReceiverPictureMode);
+    pictureResizeObserver.observe(next);
+  }
+  window.addEventListener('resize', applyReceiverPictureMode);
+}
+
+function setReceiverPictureMode(mode) {
+  if (!canChangeReceiverPictureMode() || !RECEIVER_PICTURE_MODES.includes(mode)) return false;
+  receiverPictureMode = mode;
+  return applyReceiverPictureMode();
 }
 
 function isOptionsVisible() {
@@ -3029,10 +3568,30 @@ function focusedControlName() {
 }
 
 function showOptionsForControl(control) {
-  if (control === 'audio' || control === 'subtitles' || control === 'quality') {
-    return showOptions(control);
+  return showOptions(control);
+}
+
+function clearSettingFeedback() {
+  settingFeedbackTimer = clearTimer(settingFeedbackTimer);
+  if (settingFeedbackElement) settingFeedbackElement.textContent = '';
+}
+
+function cycleReceiverSetting(control) {
+  const picture = control === 'picture';
+  if (!(picture ? canChangeReceiverPictureMode() : canChangeReceiverPlaybackRate())) return;
+  const choices = picture ? getReceiverPictureModes() : getReceiverPlaybackRates();
+  if (!choices.length) return;
+  const current = picture ? getReceiverPictureMode() : getReceiverPlaybackRate();
+  const value = choices[(choices.indexOf(current) + 1) % choices.length];
+  const applied = picture ? setReceiverPictureMode(value) : setReceiverPlaybackRate(value);
+  if (!applied) return;
+  showPause(true);
+  clearSettingFeedback();
+  if (settingFeedbackElement) {
+    const activeLabel = picture ? translate(getReceiverPictureMode()) : formatReceiverSpeed(getReceiverPlaybackRate());
+    settingFeedbackElement.textContent = translate(control) + ': ' + activeLabel;
+    settingFeedbackTimer = setTimeout(clearSettingFeedback, 1600);
   }
-  return false;
 }
 
 function activateFocusedControl() {
@@ -3043,6 +3602,8 @@ function activateFocusedControl() {
     togglePlayback();
   } else if (control === 'forward') {
     previewRemoteSeek(1);
+  } else if (control === 'speed' || control === 'picture') {
+    cycleReceiverSetting(control);
   } else {
     showOptionsForControl(control);
   }
@@ -3066,6 +3627,9 @@ function previewRemoteSeek(direction) {
   if (!Number.isFinite(duration) || duration <= 0) {
     return;
   }
+  // The new gesture owns pendingSeek immediately, including its debounce
+  // window. The previous request's settle timeout must not erase that target.
+  seekSettleTimer = clearTimer(seekSettleTimer);
   const current = pendingSeek === null ? playerManager.getCurrentTimeSec() : pendingSeek;
   pendingSeek = Math.max(0, Math.min(duration, current + (direction * seekStepSeconds())));
   if (!controlsAreVisible()) {
@@ -3191,10 +3755,29 @@ function handleReceiverKey(event) {
   // remote keys, focus and media-button semantics. The custom UI is only a
   // fallback for receivers without that layer.
   if (!usesCustomControls()) {
+    // LG/WebOS does not consistently expose the actual visibility of its CAF
+    // overlay. Re-show the header whenever the viewer opens native controls
+    // with the remote; the grace period bridges the platform's delayed paint.
+    if (back || stop) {
+      hideNativeMetadataHeader();
+    } else {
+      showNativeMetadataHeader({initial: true});
+    }
     return;
   }
 
+  // A held Back can generate more keydowns after its first one hid the UI.
+  // Only a new physical press may exit; holding Stop must not schedule extra exits either.
+  if ((back || stop) && event.repeat) {
+    consumeRemoteKey(event);
+    return;
+  }
   if (back && !isOptionsVisible() && !controlsAreVisible()) {
+    // The first Back hides custom controls. A subsequent Back must leave the
+    // receiver instead of trapping the user in the Cast application.
+    consumeRemoteKey(event);
+    suppressBackKeyUp = true;
+    stopPlaybackFromRemote();
     return;
   }
   consumeRemoteKey(event);
@@ -3310,7 +3893,8 @@ function handleReceiverKey(event) {
       showPause(true);
     }
   } else if (enter) {
-    activateFocusedControl();
+    // Holding OK on a TV remote must not run through all settings.
+    if (!event.repeat || !['speed', 'picture'].includes(focusedControlName())) activateFocusedControl();
   }
 }
 
@@ -3331,10 +3915,22 @@ function handleReceiverKeyUp(event) {
   }
 }
 
+// Some TV remotes generate pointer clicks instead of D-pad/OK events.
+for (const name of ['picture', 'speed']) {
+  const control = controlElementFor(name);
+  control?.addEventListener('click', () => {
+    if (!usesCustomControls() || !controlsAreVisible() || control.hidden || isOptionsVisible()) return;
+    setControlsFocus('actions', CONTROL_ORDER.indexOf(name));
+    cycleReceiverSetting(name);
+  });
+}
+
 window.addEventListener('keydown', handleReceiverKey, true);
 window.addEventListener('keyup', handleReceiverKeyUp, true);
 window.addEventListener('resize', () => {
   timelineBoundsCache = null;
+  visitOpenRoots(document, root =>
+    root.querySelectorAll('.shaka-text-container').forEach(scheduleSubtitleLayout));
   if (controlsAreVisible()) {
     requestAnimationFrame(cacheTimelineBounds);
   }
@@ -3347,6 +3943,11 @@ playerManager.setMessageInterceptor(cast.framework.messages.MessageType.LOAD, lo
   const media = loadRequest.media;
   const customData = sweetPlaybackData(
     media?.customData || loadRequest.customData || {});
+  const mediaSettings = sweetPlaybackData(media?.customData);
+  const requestSettings = sweetPlaybackData(loadRequest.customData);
+  setReceiverUiLanguage(hasOwn(mediaSettings, 'uiLanguage') ? mediaSettings.uiLanguage : requestSettings.uiLanguage);
+  const previousKey = currentPresentation?.contentKey;
+  observeReceiverVideo(null);
   controlsGeneration += 1;
   ensureReceiverKeyFocus();
   playbackStopped = false;
@@ -3354,6 +3955,24 @@ playerManager.setMessageInterceptor(cast.framework.messages.MessageType.LOAD, lo
   playbackPaused = loadRequest.autoplay === false;
   showControlsOnNextPlayback = true;
   currentPresentation = presentationFor(media, customData);
+  if (!currentPresentation.isLive && (currentPresentation.isSeries || currentPresentation.isRecording)
+      && media?.customData && typeof media.customData === 'object' && !Array.isArray(media.customData)) {
+    // CAF may omit media on subsequent statuses. Only media carrying this exact
+    // LOAD marker may establish its session; sender loadIds can repeat on reconnect.
+    const tag = Date.now().toString(36) + ':' + controlsGeneration;
+    media.customData = {...media.customData, sweetReceiverTerminalLoad: tag};
+    currentPresentation.terminalStatus = {tag, sessionId: null, itemId: null, earlyEndSeen: false};
+  }
+  if (previousKey !== currentPresentation.contentKey) receiverPictureMode = 'fit';
+  requestedPlaybackRate = receiverCore.resolveRequestedRate(currentPresentation,
+      Number(customData.playbackRate ?? loadRequest.playbackRate ??
+        (previousKey === currentPresentation.contentKey ? requestedPlaybackRate : 1)));
+  // LoadRequest's legal rate starts at 0.5. Restore lower sender rates on the
+  // underlying video at LOAD_COMPLETE, and never leak a VOD rate into live.
+  loadRequest.playbackRate = Math.max(0.5, requestedPlaybackRate);
+  // Preserve the complete presentation above native controls, but ensure
+  // WebOS does not render its own duplicate title/subtitle below the timeline.
+  suppressNativeOverlayText(media);
   presentationTerminalGuardUntil =
     Date.now() + PRESENTATION_START_TERMINAL_GUARD_MS;
   controlsFocusArea = 'actions';
@@ -3372,10 +3991,10 @@ playerManager.setMessageInterceptor(cast.framework.messages.MessageType.LOAD, lo
   subtitleTrackCatalog = [];
   resetPresentationLayers();
   updateControlAvailability();
-  hideIdle();
+  // Keep the receiver intro visible until playback really begins.
   if (usesNativeControls()) {
+    showNativeMetadataHeader({initial: true});
     installNativeMetadataObserver();
-    showNativeMetadataHeader();
   } else {
     hideTransition();
   }
@@ -3390,15 +4009,26 @@ playerManager.setMessageInterceptor(cast.framework.messages.MessageType.LOAD, lo
     media.duration = -1;
   }
   if (media?.contentType?.toLowerCase().includes('mpegurl')) {
-    if (!customData.licenseUrl && customData.relayHlsThroughPhone) {
-      // Sender-relayed HLS uses MPEG-TS. Direct provider playlists retain CAF
-      // autodetection because DRM and non-DRM sources use different packaging.
+    const hasExplicitHlsPackaging = applyExplicitHlsPackaging(media, customData);
+    if (!hasExplicitHlsPackaging && !customData.licenseUrl && customData.relayHlsThroughPhone) {
+      // Sender-relayed HLS uses MPEG-TS. Direct provider playlists use packaging
+      // explicitly detected by the sender; CAF autodetection remains the fallback.
       media.hlsSegmentFormat = cast.framework.messages.HlsSegmentFormat.TS;
       media.hlsVideoSegmentFormat = cast.framework.messages.HlsVideoSegmentFormat.MPEG2_TS;
     }
   }
   return loadRequest;
 });
+
+// CAF-native senders can set a rate without using SWEET's custom namespace.
+// Enforce the live policy on that path too, before CAF acts on the request.
+if (cast.framework.messages.MessageType.SET_PLAYBACK_RATE) {
+  playerManager.setMessageInterceptor(cast.framework.messages.MessageType.SET_PLAYBACK_RATE, request => {
+    requestedPlaybackRate = receiverCore.resolveRequestedRate(currentPresentation, request.playbackRate);
+    request.playbackRate = requestedPlaybackRate;
+    return request;
+  });
+}
 
 playerManager.setMessageInterceptor(
   cast.framework.messages.MessageType.EDIT_TRACKS_INFO,
@@ -3419,7 +4049,6 @@ playerManager.setMediaPlaybackInfoHandler((loadRequest, playbackConfig) => {
   playbackHasError = false;
   playbackStopped = false;
   playbackEnded = false;
-  hideIdle();
   hideError();
   hideEnd();
   showLoader();
@@ -3431,7 +4060,8 @@ playerManager.setMediaPlaybackInfoHandler((loadRequest, playbackConfig) => {
   playbackConfig.licenseUrl = undefined;
   playbackConfig.protectionSystem = undefined;
   playbackConfig.licenseRequestHandler = undefined;
-  playbackConfig.shakaConfig = undefined;
+  playbackConfig.shakaConfig = receiverCore.createShakaPlaybackConfig(
+      drm, () => new shaka.abr.SimpleAbrManager());
   playbackConfig.enableUITextDisplayer = true;
 
   if (drm.licenseUrl) {
@@ -3441,6 +4071,7 @@ playerManager.setMediaPlaybackInfoHandler((loadRequest, playbackConfig) => {
     // provide the EME key-system mapping explicitly: live Widevine HLS uses
     // the same signed license endpoint as VOD, but is initialized by Shaka.
     playbackConfig.shakaConfig = {
+      ...playbackConfig.shakaConfig,
       drm: {
         servers: {
           'com.widevine.alpha': drm.licenseUrl,
@@ -3455,43 +4086,54 @@ playerManager.setMediaPlaybackInfoHandler((loadRequest, playbackConfig) => {
     };
   }
 
-  const maxHeight = normalizedMaxHeight(drm.maxHeight);
-  if (maxHeight > 0) {
-    playbackConfig.shakaConfig = {
-      ...(playbackConfig.shakaConfig || {}),
-      restrictions: {
-        ...((playbackConfig.shakaConfig || {}).restrictions || {}),
-        maxHeight,
-      },
-    };
-  }
-
   return playbackConfig;
 });
 
-function sanitizeErrorValue(value) {
+function sanitizeErrorValue(value, maxLength = 240) {
   if (value === null || value === undefined) {
     return '';
   }
   return String(value)
     .replace(/https?:\/\/[^\s"']+/gi, '<url>')
     .replace(/Bearer\s+[^\s"']+/gi, 'Bearer <redacted>')
-    .slice(0, 240);
+    .slice(0, maxLength);
 }
 
 function getErrorDetails(event) {
   const details = {};
-  for (const key of ['name', 'message', 'reason', 'errorCode', 'detailedErrorCode']) {
+  for (const key of [
+    'name',
+    'message',
+    'reason',
+    'errorCode',
+    'detailedErrorCode',
+    'playerErrorCode',
+    'severity',
+    'triggeredByEventType',
+  ]) {
     if (event && event[key] !== undefined) {
       details[key] = sanitizeErrorValue(event[key]);
     }
   }
   if (event?.error) {
-    for (const key of ['name', 'message', 'code', 'severity']) {
+    for (const key of ['name', 'message', 'code', 'severity', 'category']) {
       if (event.error[key] !== undefined) {
         details[`error.${key}`] = sanitizeErrorValue(event.error[key]);
       }
     }
+    if (event.error.stack) {
+      details['error.stack'] = sanitizeErrorValue(event.error.stack, 2000);
+    }
+    if (event.error.data !== undefined) {
+      try {
+        details['error.data'] = sanitizeErrorValue(JSON.stringify(event.error.data));
+      } catch (_) {
+        details['error.data'] = sanitizeErrorValue(event.error.data);
+      }
+    }
+  }
+  if (globalThis.shaka?.Player?.version) {
+    details.shakaVersion = globalThis.shaka.Player.version;
   }
   try {
     const serializedEvent = JSON.stringify(event);
@@ -3508,23 +4150,37 @@ function getErrorDetails(event) {
 // or credentials. This distinguishes receiver configuration failures from
 // server-side authorization or media failures.
 playerManager.addEventListener(cast.framework.events.EventType.ERROR, event => {
-  const code = event.detailedErrorCode || event.errorCode || event.reason || 'unknown';
+  const code = event.detailedErrorCode
+    || event.errorCode
+    || event.playerErrorCode
+    || event.error?.code
+    || event.reason
+    || 'unknown';
   const details = getErrorDetails(event);
   console.error('[SWEET Receiver] Playback error', event);
   playbackHasError = true;
   playbackEnded = false;
-  pendingControlAfterLoad = null;
-  hideIdle();
+  if (isReplacementLoadActive()
+      && Number(pendingControlAfterLoad?.failedLoads || 0) < 1) {
+    pendingControlAfterLoad.failedLoads = 1;
+  } else {
+    pendingControlAfterLoad = null;
+  }
+  hideIdle({immediate: true});
   showError(code);
   sendReceiverMessage({
     type: 'receiver-error',
     contentKey: currentPresentation?.contentKey || '',
+    loadId: currentPresentation?.loadId ?? null,
     code: String(code),
     details,
   });
 });
 
 playerManager.addEventListener(cast.framework.events.EventType.PLAYER_LOAD_COMPLETE, () => {
+  observeReceiverVideo(receiverVideo());
+  applyReceiverPictureMode();
+  applyRequestedPlaybackRate();
   playbackHasError = false;
   ensureReceiverKeyFocus();
   scheduleTrackSelectionRestore();
@@ -3536,24 +4192,81 @@ playerManager.addEventListener(cast.framework.events.EventType.PLAYER_LOAD_COMPL
   if (usesCustomControls()) {
     suppressNativePlayerOverlay();
   }
-  hideIdle();
   hideLoader();
   hideReceiverStatus();
   if (usesNativeControls()) {
-    showNativeMetadataHeader();
+    showNativeMetadataHeader({initial: true});
+    installNativeMetadataObserver();
   } else {
     hideTransition();
   }
   sendTrackCatalog();
+  sendReceiverMessage({
+    type: 'load-complete',
+    contentKey: currentPresentation?.contentKey || '',
+    loadId: currentPresentation?.loadId ?? null,
+  });
   showInitialControlsIfReady();
 });
 
 function handleMediaFinished(event) {
-  if (isReplacementLoadActive() || isPresentationStartTerminalEvent()) {
+  // MediaFinishedEvent itself contains no session or media identity.
+  if (isReplacementLoadActive()) return;
+  if (isPresentationStartTerminalEvent()) {
+    if (currentPresentation?.terminalStatus && event.endedReason === cast.framework.events.EndedReason.END_OF_STREAM) {
+      // A matching status can be delivered after the guard expires.
+      currentPresentation.terminalStatus.earlyEndSeen = true;
+    }
     return;
   }
-  const endedReason = event.endedReason;
+  finishPresentation(event.endedReason, event.currentMediaTime);
+}
+
+function handleMediaTerminalStatus(event) {
+  const binding = currentPresentation?.terminalStatus;
+  const status = event.mediaStatus;
+  if (!binding || !status || !Number.isSafeInteger(status.mediaSessionId) || status.mediaSessionId <= 0) return;
+  const sessionId = status.mediaSessionId;
+  const itemId = status.currentItemId ?? null;
+  if (status.media) {
+    if (status.media.customData?.sweetReceiverTerminalLoad !== binding.tag) {
+      if (binding.sessionId === sessionId) binding.sessionId = null;
+      return;
+    }
+    if (binding.sessionId !== null && binding.sessionId !== sessionId) return;
+    binding.sessionId = sessionId;
+    binding.itemId = itemId;
+  }
+  if (binding.sessionId !== sessionId || binding.itemId !== itemId
+      || status.playerState !== 'IDLE' || status.idleReason !== 'FINISHED'
+      || status.extendedStatus?.playerState === 'LOADING' || status.loadingItemId != null
+      || playbackHasError || isReplacementLoadActive()
+      || (!isPresentationStartTerminalEvent() && !binding.earlyEndSeen)) return;
+  finishPresentation(cast.framework.events.EndedReason.END_OF_STREAM, status.currentTime);
+}
+
+function finishPresentation(endedReason, eventTime) {
   const endedNaturally = endedReason === cast.framework.events.EndedReason.END_OF_STREAM;
+  if (endedNaturally && currentPresentation?.naturalEndReported) return;
+  const notifyPlaybackEnded = receiverCore.shouldNotifyPlaybackEnded?.({
+    endedReason,
+    endOfStreamReason: cast.framework.events.EndedReason.END_OF_STREAM,
+    hasPlaybackError: playbackHasError,
+    hasPresentation: Boolean(currentPresentation),
+    isRecording: Boolean(currentPresentation?.isRecording),
+    isSeries: Boolean(currentPresentation?.isSeries),
+  }) === true;
+
+  if (notifyPlaybackEnded) {
+    currentPresentation.naturalEndReported = true; // both CAF notifications may arrive
+    const position = Number.isFinite(eventTime) && eventTime >= 0 ? eventTime : playerManager.getCurrentTimeSec();
+    sendReceiverMessage({
+      type: 'playback-ended',
+      contentKey: currentPresentation?.contentKey || '',
+      loadId: currentPresentation?.loadId ?? null,
+      positionMs: Math.round(position * 1000),
+    });
+  }
   if (endedNaturally && currentPresentation?.isMovie && !playbackHasError) {
     playbackEnded = true;
     showEnd();
@@ -3585,7 +4298,7 @@ function handlePlaybackPause() {
     return;
   }
   if (usesNativeControls()) {
-    showNativeMetadataHeader();
+    inspectNativeOverlayMutation();
     return;
   }
   if (playbackStopped
@@ -3598,10 +4311,16 @@ function handlePlaybackPause() {
 }
 
 function handlePlaybackPlaying() {
+  if (currentPresentation && receiverVideo() !== observedVideo) {
+    observeReceiverVideo(receiverVideo());
+    applyReceiverPictureMode();
+    applyRequestedPlaybackRate();
+  }
   ensureReceiverKeyFocus();
   playbackPaused = false;
   playbackStopped = false;
   playbackEnded = false;
+  hideIdle();
   if (presentationTerminalGuardUntil > 0) {
     presentationTerminalGuardUntil = Math.min(
         presentationTerminalGuardUntil,
@@ -3610,7 +4329,7 @@ function handlePlaybackPlaying() {
   scheduleTrackSelectionRestore();
   hideLoader();
   if (usesNativeControls()) {
-    showNativeMetadataHeader();
+    inspectNativeOverlayMutation();
     hideEnd();
     return;
   }
@@ -3634,6 +4353,9 @@ function handlePlaybackPlaying() {
 
 playerManager.addEventListener(
     cast.framework.events.EventType.MEDIA_FINISHED, handleMediaFinished);
+if (cast.framework.events.EventType.MEDIA_STATUS) {
+  playerManager.addEventListener(cast.framework.events.EventType.MEDIA_STATUS, handleMediaTerminalStatus);
+}
 playerManager.addEventListener(
     cast.framework.events.EventType.PAUSE, handlePlaybackPause);
 playerManager.addEventListener(
@@ -3651,7 +4373,9 @@ if (cast.framework.events.EventType.TIME_UPDATE) {
       }
     }
     if (playerManager.getPlayerState() === cast.framework.messages.PlayerState.PLAYING) {
-      hideLoader();
+      if (loaderDelayTimer !== null || loaderElement?.classList.contains('visible')) {
+        hideLoader();
+      }
       if (!restorePendingControlAfterLoad()) {
         showInitialControlsIfReady();
       }
@@ -3675,12 +4399,26 @@ context.addCustomMessageListener(TRACKS_CHANNEL, event => {
     const message = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
     if (message?.type === 'request-tracks') {
       sendTrackCatalog();
+      reportPlaybackRate();
     } else if (!messageMatchesCurrentContent(message)) {
       return;
+    } else if (message?.type === 'set-ui-language') {
+      if (message.contentKey === currentPresentation?.contentKey && Number.isFinite(message.loadId)
+          && message.loadId === currentPresentation?.loadId && hasOwn(message, 'uiLanguage')) {
+        setReceiverUiLanguage(message.uiLanguage, true);
+      }
+    } else if (message?.type === 'set-playback-rate') {
+      if (message.contentKey !== currentPresentation?.contentKey
+          || message.loadId !== currentPresentation?.loadId
+          || !Number.isFinite(message.playbackRate)
+          || message.playbackRate < 0.25 || message.playbackRate > 2) {
+        return;
+      }
+      if (!setReceiverPlaybackRate(message.playbackRate)) reportPlaybackRate();
     } else if (message?.type === 'select-tracks') {
       applyTrackSelection(message);
     } else if (message?.type === 'subtitle-style') {
-      applyReceiverOwnedSubtitleStyle();
+      applySenderSubtitleStyle(message);
     } else if (message?.type === 'quality-catalog') {
       applyQualityCatalog(message);
     } else if (message?.type === 'quality-applied' && pendingControlAfterLoad) {
