@@ -7,7 +7,8 @@
   video.playsInline = true;
   video.controls = false;
   video.tabIndex = -1;
-  video.style.cssText = 'width:100%;height:100%;object-fit:contain';
+  // Pointer/OK interaction belongs to the receiver UI, not the media element.
+  video.style.cssText = 'width:100%;height:100%;object-fit:contain;pointer-events:none';
   root.append(video);
   host.getMediaElement = () => video;
   const sdk = window.cast.receiver;
@@ -57,10 +58,27 @@
     if (trace.length >= 96) trace.shift();
     trace.push({t: Date.now(), label});
   }
+  function traceControlsRequest(label) {
+    // Report only our DOM state, not whether the TV has painted another layer.
+    const shown = selector => document.querySelector(selector)?.classList?.contains('visible') ? 1 : 0;
+    record(label + ':hud=' + shown('#receiver-pause') + ':menu=' + shown('#receiver-options'));
+  }
+  const controlsEvent = sdk.CastReceiverManager.EventType?.SHOW_MEDIA_CONTROLS;
+  const controlsStates = sdk.system?.MediaControlsState;
+  if (controlsEvent && controlsStates && typeof transport.addEventListener === 'function') {
+    try {
+      transport.addEventListener(controlsEvent, event => {
+        const state = event?.mediaControlsState;
+        if (state == null) return;
+        if (state === controlsStates.SHOW) traceControlsRequest('SDK_CONTROLS_REQUEST:SHOW');
+        else if (state === controlsStates.HIDE) traceControlsRequest('SDK_CONTROLS_REQUEST:HIDE');
+      });
+    } catch (_) { /* Optional v2 diagnostic; receiver startup must not depend on it. */ }
+  }
   let startupTimer, stage, startupHint;
   let qualityLimit = 'Auto', measuredSize = '', ladderInfo = '';
   function drawBadge() {
-    if (badge) badge.textContent = 'hls.js 1.6.13 · all streams test 32' +
+    if (badge) badge.textContent = 'hls.js 1.6.13 · all streams test 33' +
       (stage ? ' · ' + stage : '') + (measuredSize ? ' · ' + qualityLimit + ' → ' + measuredSize : '') +
       (ladderInfo ? ' · ' + ladderInfo : '');
   }
@@ -411,6 +429,7 @@
   const defaultStop = media.onStop.bind(media);
   const defaultSeek = media.onSeek?.bind(media);
   if (defaultSeek) media.onSeek = event => {
+    if (Number.isFinite(event.data?.currentTime)) traceControlsRequest('CAST_SEEK_REQUEST');
     defaultSeek(event);
     if (engine && Number.isFinite(event.data?.currentTime))
       emit('REQUEST_SEEK', {requestData:event.data});
@@ -434,7 +453,7 @@
       const bus = transport.getCastMessageBus(ns, sdk.CastMessageBus.MessageType.JSON);
       buses.set(ns, bus); bus.onMessage = event => {
         if (event.data?.type === 'movie-test-trace-read') {
-          bus.send(event.senderId, {type:'movie-test-trace', build:32, trace:trace.slice()});
+          bus.send(event.senderId, {type:'movie-test-trace', build:33, trace:trace.slice()});
         } else fn(event);
       };
     },

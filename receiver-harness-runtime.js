@@ -63,8 +63,8 @@
     getMediaElement() { return this.shadowRoot.getElementById('visual'); }
   }
 
-  if (!customElements.get('cast-media-player')) {
-    customElements.define('cast-media-player', HarnessCastMediaPlayer);
+  if (!customElements.get('sweet-hls-surface')) {
+    customElements.define('sweet-hls-surface', HarnessCastMediaPlayer);
   }
 
   class MockAudioTracksManager {

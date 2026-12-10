@@ -7,7 +7,8 @@ const path = require('node:path');
 test('movie receiver handles Cast LOAD with Widevine, bookmark and clear replacement', async () => {
   const events = {};
   const video = {style: {}, play:async () => {}, addEventListener(k,fn) {events[k]=fn;}};
-  const host = {attachShadow: () => ({append() {}})};
+  const surfaces = [];
+  const host = {attachShadow: () => ({append(element) { surfaces.push(element); }})};
   let media, player, failure, timeout, repairs = 0;
   class MediaManager {
     constructor() { media = this; }
@@ -32,6 +33,16 @@ test('movie receiver handles Cast LOAD with Widevine, bookmark and clear replace
     movieRepairPlaylist: async source => { repairs++; return source + '-prepared'; },
     window:{Hls, cast, addEventListener() {}}, document:{querySelector: () => host, createElement: () => video},
   });
+  assert.deepEqual(surfaces, [video]);
+  assert.equal(video.controls, false);
+  assert.equal(video.playsInline, true);
+  assert.equal(video.tabIndex, -1);
+  assert.match(video.style.cssText, /pointer-events:\s*none/);
+  for (const entry of ['index.html', 'experiments/hls-movie/index.html']) {
+    const markup = fs.readFileSync(path.join(__dirname, '..', entry), 'utf8');
+    assert.match(markup, /<sweet-hls-surface\s+id="receiver-player"/i);
+    assert.doesNotMatch(markup, /<cast-media-player\b/i);
+  }
   cast.framework.CastReceiverContext.getInstance().getPlayerManager().setMessageInterceptor('LOAD', r => r);
   const load = (data, currentTime = 32, streamType = 'BUFFERED') => media.onLoad({data:{currentTime, media:{streamType,contentUrl:'https://example.test/movie.m3u8',
     customData:{sweetPlayback:{manifestType:'HLS', contentKind:'movie', ...data}}}}});

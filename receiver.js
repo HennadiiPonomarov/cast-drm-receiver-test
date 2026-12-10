@@ -3942,17 +3942,20 @@ function previewRemoteSeek(direction) {
   }, SEEK_COMMIT_DELAY_MS);
 }
 
-function togglePlayback() {
-  const wasPaused = scrubPause.buttonPaused();
-  scrubPause.reset();
-  if (wasPaused) {
-    playbackPaused = false;
-    playerManager.play();
-  } else {
-    playbackPaused = true;
-    playerManager.pause();
+function setPlaybackPausedFromRemote(paused) {
+  if (scrubPause.buttonPaused() !== paused) {
+    playbackPaused = paused;
+    if (!scrubPause.setPausedIntent(paused)) {
+      scrubPause.reset();
+      if (paused) playerManager.pause();
+      else playerManager.play();
+    }
   }
   showPause(true);
+}
+
+function togglePlayback() {
+  setPlaybackPausedFromRemote(!scrubPause.buttonPaused());
 }
 
 function isPlaybackPaused() {
@@ -3990,7 +3993,8 @@ function consumeRemoteKey(event) {
 // Some remotes also dispatch the release to platform playback controls.
 // Consume only releases whose press our overlay actually handled.
 const handledNavigationKeys = new Set();
-const physicalKey = event => event.code || event.key || event.keyCode || event.which;
+const physicalKey = event => event.keyCode || event.which
+  || (event.code !== 'Unidentified' && event.code) || event.key;
 window.addEventListener('blur', () => handledNavigationKeys.clear());
 
 function handleReceiverKey(event) {
@@ -4033,7 +4037,11 @@ function handleReceiverKey(event) {
     || code === 66
     || code === 160;
   const back = isBackKeyEvent(event);
-  const playPause = key === 'MediaPlayPause' || code === 179;
+  const nav = globalThis.navigator;
+  const platformHint = code === 19
+    ? [nav?.userAgent, nav?.platform, nav?.userAgentData?.platform].filter(Boolean).join(' ')
+    : '';
+  const playbackCommand = receiverCore.remotePlaybackCommand(key, eventCode, code, platformHint);
   const stop = key === 'MediaStop' || code === 86 || code === 178 || code === 413;
   const seekKey = receiverCore.remoteSeekDirection(key, eventCode, code);
   if (seekKey && usesCustomControls() && currentPresentation && !playbackStopped &&
@@ -4048,7 +4056,7 @@ function handleReceiverKey(event) {
     return;
   }
 
-  if (!(left || right || up || down || enter || back || playPause || stop)) {
+  if (!(left || right || up || down || enter || back || playbackCommand || stop)) {
     return;
   }
 
@@ -4075,7 +4083,17 @@ function handleReceiverKey(event) {
   }
   // OK opens controls/selects one option; a held press must not activate
   // the *new* focus on its repeats. Transport seek buttons still accelerate.
-  if (event.repeat && (enter || playPause) && !(enter && controlsAreVisible()
+  if (playbackCommand) {
+    if (!currentPresentation || playbackStopped || playbackEnded || playbackHasError) return;
+    handledNavigationKeys.add(physicalKey(event));
+    consumeRemoteKey(event);
+    if (!event.repeat) {
+      if (playbackCommand === 'toggle') togglePlayback();
+      else setPlaybackPausedFromRemote(playbackCommand === 'pause');
+    }
+    return;
+  }
+  if (event.repeat && enter && !(controlsAreVisible()
       && !isOptionsVisible() && controlsFocusArea === 'actions'
       && ['rewind', 'forward'].includes(focusedControlName()))) {
     handledNavigationKeys.add(physicalKey(event));
@@ -4090,7 +4108,7 @@ function handleReceiverKey(event) {
     stopPlaybackFromRemote();
     return;
   }
-  if (left || right || up || down || enter || playPause) handledNavigationKeys.add(physicalKey(event));
+  if (left || right || up || down || enter) handledNavigationKeys.add(physicalKey(event));
   consumeRemoteKey(event);
 
   if (stop) {
@@ -4164,11 +4182,6 @@ function handleReceiverKey(event) {
       setControlsFocus('actions', CONTROL_ORDER.indexOf('play'));
       return;
     }
-  }
-
-  if (playPause) {
-    togglePlayback();
-    return;
   }
 
   if (controlsFocusArea === 'timeline') {

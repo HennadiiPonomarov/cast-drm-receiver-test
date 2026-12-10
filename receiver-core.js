@@ -275,6 +275,21 @@
     return 0;
   }
 
+  function remotePlaybackCommand(key, eventCode, code, platform = '') {
+    const names = [key, eventCode];
+    if (names.some(name => /^(?:Arrow)?(?:Left|Right|Up|Down)$/.test(name))) return null;
+    if (names.includes('MediaPlayPause')) return 'toggle';
+    if (names.includes('MediaPlay') || names.includes('Play')) return 'play';
+    if (names.includes('MediaPause') || names.includes('Pause')) return 'pause';
+    if (code === 179 || code === 10252) return 'toggle';
+    if (code === 415) return 'play';
+    // Both Tizen and webOS document 19 as Pause; Android's raw DPAD_UP is
+    // also 19. Never repurpose an unidentified Android/generic remote key.
+    if (code === 19 && /\b(?:tizen|web[o0]s|netcast)\b/i.test(platform)
+        && !/\bandroid\b/i.test(platform)) return 'pause';
+    return null;
+  }
+
   function seekHasSettled(target, commitPending, actual) {
     return !commitPending && Number.isFinite(target) && Number.isFinite(actual)
       && Math.abs(actual - target) < 2.5;
@@ -362,6 +377,13 @@
     let restoring = null;
     return {
       buttonPaused() { return owners.size ? !resume : restoring ? false : isPaused(); },
+      setPausedIntent(paused) {
+        if (!owners.size) return false;
+        // A gesture pauses the transport temporarily. Apply the user's
+        // explicit Play/Pause decision when its last owner releases.
+        resume = !paused;
+        return true;
+      },
       begin(owner) {
         if (!owners.size) {
           resume = !!restoring || !isPaused();
@@ -392,6 +414,7 @@
     imageTrackUrl, imagePlaylist,
     playbackSeekWindow,
     remoteSeekDirection,
+    remotePlaybackCommand,
     seekHasSettled,
     normalizePlaybackSettings,
     resolveUiLanguage,
