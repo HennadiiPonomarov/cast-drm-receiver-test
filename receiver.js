@@ -431,12 +431,7 @@ function showNativeMetadataHeader({initial = false} = {}) {
     nativeHeaderSubtitleElement.textContent = presentation.subtitle;
     nativeHeaderSubtitleElement.hidden = !presentation.subtitle;
   }
-  if (nativeHeaderArtworkElement) {
-    nativeHeaderArtworkElement.hidden = !presentation.artworkUrl;
-    if (presentation.artworkUrl) {
-      nativeHeaderArtworkElement.src = presentation.artworkUrl;
-    }
-  }
+  renderPlaybackArtwork(nativeHeaderArtworkElement);
   setLayerVisible(nativeHeaderElement, true);
   const mode = nativeHeaderVisibilityMode(initial);
   if (mode === 'follow') {
@@ -1592,6 +1587,15 @@ function formatProgrammeTime(epochSeconds) {
     .join(':');
 }
 
+function renderPlaybackArtwork(element) {
+  if (!element) return;
+  const channel = currentPresentation?.isLive || currentPresentation?.isRecording;
+  const url = channel && currentPresentation.artworkUrl;
+  element.hidden = !url;
+  if (url) element.src = url;
+  else element.removeAttribute('src');
+}
+
 function renderChannelInfo() {
   const isLive = Boolean(currentPresentation?.isLive);
   const isRecording = Boolean(currentPresentation?.isRecording);
@@ -1699,15 +1703,7 @@ function updatePausePresentation() {
   if (pauseMetaElement) {
     pauseMetaElement.textContent = presentationSecondaryText();
   }
-  if (pauseArtworkElement) {
-    pauseArtworkElement.hidden = !currentPresentation.artworkUrl;
-    pauseArtworkElement.classList.toggle(
-      'channel',
-      Boolean(currentPresentation.isLive || currentPresentation.isRecording));
-    if (currentPresentation.artworkUrl) {
-      pauseArtworkElement.src = currentPresentation.artworkUrl;
-    }
-  }
+  renderPlaybackArtwork(pauseArtworkElement);
   renderChannelInfo();
 }
 
@@ -1782,12 +1778,7 @@ function showTransition() {
   if (transitionMetaElement) {
     transitionMetaElement.hidden = false;
   }
-  if (transitionArtworkElement) {
-    transitionArtworkElement.hidden = !presentation.artworkUrl;
-    if (presentation.artworkUrl) {
-      transitionArtworkElement.src = presentation.artworkUrl;
-    }
-  }
+  renderPlaybackArtwork(transitionArtworkElement);
   setLayerVisible(transitionElement, true);
 }
 
@@ -4405,7 +4396,7 @@ function finishPresentation(endedReason, eventTime) {
       positionMs: Math.round(position * 1000),
     });
   }
-  if (endedNaturally && currentPresentation?.isMovie && !playbackHasError) {
+  if (endedNaturally && (currentPresentation?.isMovie || currentPresentation?.isSeries) && !playbackHasError) {
     playbackEnded = true;
     showEnd();
     return;
