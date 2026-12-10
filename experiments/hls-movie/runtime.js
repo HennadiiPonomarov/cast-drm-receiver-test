@@ -25,7 +25,7 @@
   const mark = value => {
     stage = value;
     record(value || 'PLAYING');
-    if (badge) badge.textContent = 'hls.js 1.6.13 · movie test 7' + (value ? ' · ' + value : '');
+    if (badge) badge.textContent = 'hls.js 1.6.13 · all streams test 8' + (value ? ' · ' + value : '');
   };
   function finishStartup() {
     clearTimeout(startupTimer);
@@ -72,7 +72,9 @@
     current = request;
     const unpack = value => value?.sweetPlayback || value || {};
     const data = {...unpack(request.customData), ...unpack(request.media.customData)};
-    if (data.isLive || data.isRecording || ['live','recording'].includes(data.contentKind)) return fail('MOVIES_ONLY');
+    const recording = data.isRecording === true || data.contentKind === 'recording';
+    const live = !recording && (data.isLive === true || data.contentKind === 'live' || request.media.streamType === 'LIVE');
+    record(recording ? 'RECORDING' : live ? 'LIVE' : 'VOD');
     const url = request.media.contentUrl || request.media.contentId;
     if (data.manifestType === 'DASH' || /dash\+xml/i.test(request.media.contentType || '') ||
         /\.mpd(?:[?#]|$)/i.test(url)) return fail('DASH_NOT_SUPPORTED');
@@ -116,7 +118,11 @@
           }});
         }
       }} : {};
-      const hls = new Hls({...drm, ...probe, startPosition: !data.isLive && request.currentTime > 0 ? request.currentTime : -1});
+      // -1 lets hls.js choose the live edge. A growing recording is still a
+      // recording: honor the sender's position, including an explicit zero.
+      const startPosition = !live && Number.isFinite(request.currentTime) && request.currentTime >= 0
+        ? request.currentTime : recording ? 0 : -1;
+      const hls = new Hls({...drm, ...probe, startPosition});
       engine = hls;
       emit('BUFFERING', {isBuffering:true});
       startupTimer = setTimeout(() => {
@@ -215,7 +221,7 @@
       const bus = transport.getCastMessageBus(ns, sdk.CastMessageBus.MessageType.JSON);
       buses.set(ns, bus); bus.onMessage = event => {
         if (event.data?.type === 'movie-test-trace-read') {
-          bus.send(event.senderId, {type:'movie-test-trace', build:7, trace:trace.slice()});
+          bus.send(event.senderId, {type:'movie-test-trace', build:8, trace:trace.slice()});
         } else fn(event);
       };
     },

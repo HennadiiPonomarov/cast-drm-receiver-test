@@ -28,7 +28,7 @@ test('movie receiver handles Cast LOAD with Widevine, bookmark and clear replace
     window:{Hls, cast, addEventListener() {}}, document:{querySelector: () => host, createElement: () => video},
   });
   cast.framework.CastReceiverContext.getInstance().getPlayerManager().setMessageInterceptor('LOAD', r => r);
-  const load = (data) => media.onLoad({data:{currentTime:32, media:{contentUrl:'https://example.test/movie.m3u8',
+  const load = (data, currentTime = 32, streamType = 'BUFFERED') => media.onLoad({data:{currentTime, media:{streamType,contentUrl:'https://example.test/movie.m3u8',
     customData:{sweetPlayback:{manifestType:'HLS', contentKind:'movie', ...data}}}}});
   load({licenseUrl:'https://example.test/license'});
   const protectedPlayer = player;
@@ -58,6 +58,16 @@ test('movie receiver handles Cast LOAD with Widevine, bookmark and clear replace
   assert.equal(failure, 'START_TIMEOUT / MANIFEST / internalException:manifest:TypeError:1:321');
   load({manifestType:'DASH'});
   assert.equal(failure, 'DASH_NOT_SUPPORTED');
-  load({contentKind:'recording'});
-  assert.equal(failure, 'MOVIES_ONLY');
+  failure = null;
+  load({contentKind:'live', isLive:true}, 32, 'LIVE');
+  const livePlayer = player;
+  assert.equal(player.config.startPosition, -1);
+  load({contentKind:'recording', isRecording:true}, 123);
+  assert.equal(livePlayer.destroyed, true);
+  assert.equal(player.config.startPosition, 123);
+  load({contentKind:'recording', isRecording:true}, 0, 'LIVE');
+  assert.equal(player.config.startPosition, 0);
+  load({contentKind:'series'}, 42);
+  assert.equal(player.config.startPosition, 42);
+  assert.equal(failure, null);
 });
