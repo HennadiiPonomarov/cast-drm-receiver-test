@@ -1990,7 +1990,16 @@ function schedulePauseProgressUpdate() {
   });
 }
 
+const picturePaths = {
+  fit:'m11 7 5-5 5 5m4 4 5 5-5 5m-4 4-5 5-5-5m-4-4-5-5 5-5',
+  fill:'M4 12V4h8m8 0h8v8m0 8v8h-8m-8 0H4v-8M4 4l8 8m16-8-8 8m8 16-8-8M4 28l8-8',
+  'fixed-width':'M3 6v20M29 6v20M7 16h18m-14-4-4 4 4 4m10-8 4 4-4 4',
+  'fixed-height':'M6 3h20M6 29h20M16 7v18m-4-14 4-4 4 4m-8 10 4 4 4-4'
+};
 function updateControlLabels() {
+  const pictureIcon = pictureLabelElement?.parentElement?.querySelector('path');
+  const shape = picturePaths[getReceiverPictureMode()];
+  if (shape && pictureIcon?.getAttribute('d') !== shape) pictureIcon?.setAttribute('d',shape);
   if (pictureLabelElement) pictureLabelElement.textContent = translate('picture');
   if (speedLabelElement) speedLabelElement.textContent = translate('speed');
   if (speedValueElement) speedValueElement.textContent = formatReceiverSpeed(getReceiverPlaybackRate());
@@ -3585,6 +3594,7 @@ function cycleReceiverSetting(control) {
   const value = choices[(choices.indexOf(current) + 1) % choices.length];
   const applied = picture ? setReceiverPictureMode(value) : setReceiverPlaybackRate(value);
   if (!applied) return;
+  updateControlLabels();
   showPause(true);
   clearSettingFeedback();
   if (settingFeedbackElement) {

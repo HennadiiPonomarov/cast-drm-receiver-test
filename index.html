@@ -824,9 +824,9 @@
 
       #receiver-speed-value {
         position: absolute;
-        top: 50%;
+        top: 55%;
         left: 50%;
-        transform: translate(-50%, -12%);
+        transform: translateX(-50%);
         color: #fff;
         font: 700 clamp(10px, 0.75vw, 15px)/1 'Inter', Arial, sans-serif;
         white-space: nowrap;
@@ -837,6 +837,7 @@
         pointer-events: auto;
         cursor: pointer;
       }
+      [data-control="speed"] svg.setting-glyph { position:absolute; top:19%; width:50%; height:30%; }
 
       .receiver-control.focused .setting-glyph { stroke: #08181b; }
       .receiver-control.focused #receiver-speed-value { color: #08181b; }
@@ -1353,7 +1354,7 @@
               <span id="receiver-picture-label" class="receiver-control-caption"></span>
             </div>
             <div class="receiver-control option" data-control="speed" role="button" aria-labelledby="receiver-speed-label receiver-speed-value" hidden>
-              <svg class="setting-glyph" viewBox="0 0 32 32" aria-hidden="true"><path d="M5 25a13 13 0 1 1 22 0"/></svg>
+              <svg class="setting-glyph" viewBox="0 0 32 18" aria-hidden="true"><path d="M3 16a13 13 0 0 1 26 0"/></svg>
               <span id="receiver-speed-value">1×</span>
               <span id="receiver-speed-label" class="receiver-control-caption"></span>
             </div>

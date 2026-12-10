@@ -266,8 +266,8 @@
     },
   };
 
-  const background = 'assets/harness-video.jpg';
-  const artwork = 'assets/harness-poster.jpg';
+  const background = 'assets/harness-lake.svg';
+  const artwork = 'assets/harness-lake.svg';
   const standardTracks = [
     {trackId: 1, type: 'AUDIO', name: 'English Stereo', language: 'en'},
     {trackId: 2, type: 'AUDIO', name: 'Slovak Stereo', language: 'sk'},

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice">
+  <title>Горное озеро на рассвете</title>
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1" gradientUnits="objectBoundingBox"><stop stop-color="#637f9e"/><stop offset="1" stop-color="#ffe2b7"/></linearGradient>
+    <linearGradient id="water" x2="0" y2="1"><stop stop-color="#91b9b6"/><stop offset="1" stop-color="#244b61"/></linearGradient>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h1600v580H0z"/>
+  <circle cx="1060" cy="320" r="67" fill="#ffebca"/>
+  <path fill="#94a7ae" d="M0 440 145 329 280 407 510 244 650 365 815 295 1020 412 1210 288 1450 396 1600 321v270H0z"/>
+  <path fill="#67888e" d="m0 374 205 109 137 22 230-114 179 82 182-47 117 8 274-127 276 118v165H0z"/>
+  <path fill="url(#water)" d="M0 515h1600v385H0z"/>
+  <path fill="#35636a" d="m0 422 212 79 174 32-150 17L0 546zM1600 405l-180 62-145 60 325 14z"/>
+  <path fill="none" stroke="#f8dcb9" stroke-opacity=".48" stroke-width="3" stroke-linecap="round" d="M999 552h98m-120 14h135m-98 17h56m-128 22h159m-114 29h69"/>
+</svg>
