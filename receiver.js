@@ -2761,6 +2761,14 @@ function applySelectedOption() {
     showSubtitleStyleOptions();
     return;
   } else if (item.kind === 'quality') {
+    if (playerManager.switchQuality?.(item.id)) {
+      currentPresentation.maxHeight = item.id;
+      updateControlLabels();
+      closeOptionsAndRestoreFocus('quality');
+      sendReceiverMessage({type:'quality-switched', contentKey:currentPresentation.contentKey,
+        loadId:currentPresentation.loadId, maxHeight:item.id});
+      return;
+    }
     rememberTrackTimeline();
     const tracks = activeTrackSelection();
     const request = {
@@ -3379,6 +3387,7 @@ function toTrackPayload(track) {
 
 function sendTrackCatalog() {
   try {
+    if (isReplacementLoadActive() && playerManager.isLoadingTracks?.()) return;
     audioTrackCatalog = playerManager.getAudioTracksManager().getTracks();
     subtitleTrackCatalog = playerManager.getTextTracksManager().getTracks();
     const audioTracks = audioTrackCatalog.map(toTrackPayload);
@@ -4133,9 +4142,12 @@ playerManager.setMessageInterceptor(cast.framework.messages.MessageType.LOAD, lo
         until:performance.now() + 45000};
     }
   }
-  audioTrackCatalog = [];
-  subtitleTrackCatalog = [];
-  resetPresentationLayers(usesCustomControls() && isReplacementLoadActive());
+  const replacingQuality = isReplacementLoadActive();
+  if (!replacingQuality) {
+    audioTrackCatalog = [];
+    subtitleTrackCatalog = [];
+  }
+  resetPresentationLayers(usesCustomControls() && replacingQuality);
   updateControlAvailability();
   // Keep the receiver intro visible until playback really begins.
   if (usesNativeControls()) {
@@ -4323,7 +4335,15 @@ playerManager.addEventListener(cast.framework.events.EventType.ERROR, event => {
   });
 });
 
-playerManager.addEventListener(cast.framework.events.EventType.PLAYER_LOAD_COMPLETE, () => {
+playerManager.addEventListener(cast.framework.events.EventType.PLAYER_LOAD_COMPLETE, event => {
+  if (currentPresentation && event?.matchedAudio >= 0) {
+    currentPresentation.selectedAudioId = event.matchedAudio;
+    currentPresentation.initialAudioName = '';
+  }
+  if (currentPresentation && (event?.off || event?.matchedSubtitle >= 0)) {
+    currentPresentation.selectedSubtitleId = event.off ? -1 : event.matchedSubtitle;
+  }
+  if (event?.matchedAudio >= 0 || event?.off || event?.matchedSubtitle >= 0) restoreRequestedTrackSelection();
   observeReceiverVideo(receiverVideo());
   applyReceiverPictureMode();
   applyRequestedPlaybackRate();

@@ -16,6 +16,9 @@
   const keys = words => Object.fromEntries(words.split(' ').map(key => [key, key]));
   let engine = null, loading = false, current = null, style = {};
   let reportedDuration = 0;
+  let sourceHeight = -1, replacementTracks = null;
+  const playbackData = r => r?.media?.customData?.sweetPlayback || r?.customData?.sweetPlayback || r?.media?.customData || {};
+  const preference = t => t && (t.name || t.lang) ? {name:t.name, lang:t.lang, assocLang:t.assocLang} : undefined;
   const badge = document.querySelector('#receiver-build');
   const trace = [];
   function record(label) {
@@ -26,7 +29,7 @@
   const mark = value => {
     stage = value;
     record(value || 'PLAYING');
-    if (badge) badge.textContent = 'hls.js 1.6.13 · all streams test 11' + (value ? ' · ' + value : '');
+    if (badge) badge.textContent = 'hls.js 1.6.13 · all streams test 12' + (value ? ' · ' + value : '');
   };
   function finishStartup() {
     clearTimeout(startupTimer);
@@ -64,6 +67,12 @@
     } finally { emit('ERROR', {reason:code}); }
   }
   media.onLoad = event => {
+    const before = playbackData(current), after = playbackData(event.data);
+    replacementTracks = engine && after.contentKey && after.contentKey === before.contentKey
+      && (before.maxHeight !== after.maxHeight || after.qualityReplacement === true) ? {
+        audio:preference(engine.audioTracks?.[engine.audioTrack]),
+        subtitle:preference(engine.subtitleTracks?.[engine.subtitleTrack]), off:engine.subtitleTrack === -1,
+      } : null;
     clear();
     loading = true;
     mark('LOAD');
@@ -124,7 +133,11 @@
       // recording: honor the sender's position, including an explicit zero.
       const startPosition = !live && Number.isFinite(request.currentTime) && request.currentTime >= 0
         ? request.currentTime : recording ? 0 : -1;
-      const hls = new Hls({...drm, ...probe, startPosition});
+      sourceHeight = Number(data.maxHeight) || -1;
+      const hls = new Hls({...drm, ...probe, startPosition,
+        ...(replacementTracks?.audio && {audioPreference:replacementTracks.audio}),
+        ...(replacementTracks?.subtitle && {subtitlePreference:replacementTracks.subtitle}),
+      });
       engine = hls;
       emit('BUFFERING', {isBuffering:true});
       startupTimer = setTimeout(() => {
@@ -205,7 +218,9 @@
     loading = false;
     reportDuration();
     if (current?.autoplay === false) { finishStartup(); mark('PAUSED'); }
-    emit('PLAYER_LOAD_COMPLETE');
+    const find = (list,p) => p ? list?.findIndex(t => t.name === p.name && t.lang === p.lang) : -1;
+    emit('PLAYER_LOAD_COMPLETE', {matchedAudio:find(engine.audioTracks,replacementTracks?.audio),
+      matchedSubtitle:find(engine.subtitleTracks,replacementTracks?.subtitle), off:replacementTracks?.off});
   });
   video.addEventListener('playing', () => { if (engine) { finishStartup(); mark(''); } });
   video.addEventListener('error', () => {
@@ -220,6 +235,15 @@
   const defaultStop = media.onStop.bind(media);
   media.onStop = event => { clear(); defaultStop(event); emit('REQUEST_STOP'); };
   const manager = {
+    isLoadingTracks: () => loading,
+    switchQuality(height) {
+      if (!engine || !engine.levels?.length || (sourceHeight > 0 && (height < 0 || height > sourceHeight))) return false;
+      const level = height < 0 ? -1 : engine.levels.findIndex(l => l.height === height);
+      if (height >= 0 && level < 0) return false;
+      engine.autoLevelCapping = level;
+      engine.loadLevel = level; // Switch at a fragment boundary without tearing down the media element.
+      return true;
+    },
     // Playback is configured in media.onLoad; never call the CAF/Shaka hook.
     setMediaPlaybackInfoHandler() {},
     setMessageInterceptor: (type, fn) => intercept.set(type, fn),
@@ -236,7 +260,7 @@
       const bus = transport.getCastMessageBus(ns, sdk.CastMessageBus.MessageType.JSON);
       buses.set(ns, bus); bus.onMessage = event => {
         if (event.data?.type === 'movie-test-trace-read') {
-          bus.send(event.senderId, {type:'movie-test-trace', build:11, trace:trace.slice()});
+          bus.send(event.senderId, {type:'movie-test-trace', build:12, trace:trace.slice()});
         } else fn(event);
       };
     },
