@@ -351,21 +351,34 @@
         button:hover, button:focus { border-color:#20c5c9; outline:none; background:#20414a; }
         .remote { margin-top:8px; grid-template-columns:repeat(5,1fr); }
         .panel { max-height:calc(100vh - 60px); overflow:auto; }
-        label { display:flex; align-items:center; justify-content:space-between; margin:6px 0; gap:5px; }
+        * { box-sizing:border-box; }
+        .panel { width:min(340px,calc(100vw - 32px)); padding:16px; border-radius:14px; background:#0b171d; box-shadow:0 12px 40px #0006; }
+        .head { margin:0; } .head strong::before { content:''; display:inline-block; width:8px; height:8px; border-radius:50%; background:#23d2c5; margin-right:9px; }
+        .fields { display:grid; grid-template-columns:minmax(0,3fr) minmax(0,2fr); gap:8px; margin-top:16px; }
+        label { display:grid; min-width:0; gap:6px; color:#b8cbd1; font-size:12px; }
+        select { width:100%; min-width:0; height:35px; border-radius:7px; border:1px solid #35515c; background:#15272f; color:white; padding:0 7px; font:inherit; }
+        h3,summary { font:600 12px/1.4 Inter,Arial,sans-serif; color:#aac4cc; }
+        h3 { margin:15px 0 7px; }
+        .modes { grid-template-columns:repeat(4,minmax(0,1fr)); }
+        .cases { grid-template-columns:1fr 1fr 1.6fr; }
+        button { border-radius:7px; } button[aria-pressed=true] { border-color:#24cfc3; color:#8ff9ed; background:#123739; }
+        details { border-top:1px solid #294049; padding-top:10px; margin-top:14px; }
+        summary { cursor:pointer; padding:3px 0; } :focus-visible { outline:2px solid #46d8ca; outline-offset:1px; }
         #collapse { width:32px; min-height:28px; } .collapsed .body { display:none; }
       </style>
       <div class="panel">
-        <div class="head"><strong>Browser Cast</strong><button id="collapse">-</button></div>
+        <div class="head"><strong>Cast · Тестовый стенд</strong><button id="collapse" aria-label="Свернуть или развернуть панель" aria-expanded="true">−</button></div>
         <div class="body">
-          <label>Язык интерфейса <select id="lang"></select></label>
+          <div class="fields"><label>Язык интерфейса <select id="lang"></select></label>
           <label>Строки субтитров <select id="lines"><option value="0">Выкл.</option><option>1</option><option>2</option><option>3</option><option>4</option></select></label>
-          <div class="grid">
+          </div><h3>Что смотреть</h3><div class="grid modes">
             <button data-action="movie">Фильм</button><button data-action="series">Сериал</button>
             <button data-action="live">Эфир</button><button data-action="recording">Запись</button>
+          </div><h3>Тестовые сценарии</h3><div class="grid cases">
             <button data-action="buffer">Буфер</button><button data-action="error">Ошибка</button>
-            <button data-action="near-end">За 3 с до конца фильма</button>
+            <button data-action="near-end" title="Запустить фильм за три секунды до конца">Финал · 3 сек</button>
           </div>
-          <div class="grid remote">
+          <details><summary>Пульт и воспроизведение</summary><div class="grid remote">
             <button data-key="ArrowLeft">◀</button><button data-key="ArrowUp">▲</button>
             <button data-key="Enter">OK</button><button data-key="ArrowDown">▼</button>
             <button data-key="ArrowRight">▶</button>
@@ -374,7 +387,7 @@
             <button data-key="Escape">Назад</button><button data-action="pause">Пауза</button>
             <button data-action="play">Играть</button>
           </div>
-          <div class="hint">Это UI-симулятор. Поиск Cast, сетевой протокол и аппаратный Widevine проверяются только на реальном устройстве.</div>
+          </details><div class="hint">Симулятор интерфейса · Cast и DRM проверяются на ТВ.</div>
         </div>
       </div>
     `;
@@ -399,11 +412,15 @@
     root.getElementById('collapse').addEventListener('click', event => {
       event.stopPropagation();
       panel.classList.toggle('collapsed');
+      event.currentTarget.setAttribute('aria-expanded', String(!panel.classList.contains('collapsed')));
       event.currentTarget.textContent = panel.classList.contains('collapsed') ? '+' : '-';
     });
     root.querySelectorAll('[data-action]').forEach(button => {
       button.addEventListener('click', () => {
         const action = button.dataset.action;
+        if (['movie','series','live','recording','near-end'].includes(action)) {
+          root.querySelectorAll('.modes button').forEach(item => item.setAttribute('aria-pressed', String(item.dataset.action === (action === 'near-end' ? 'movie' : action))));
+        }
         if (['movie', 'series', 'live', 'recording'].includes(action)) {
           context.player.load(requestFor(action));
         } else if (action === 'near-end') {
