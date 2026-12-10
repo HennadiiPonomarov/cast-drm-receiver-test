@@ -76,7 +76,7 @@ const optionsFooterElement = document.getElementById('receiver-options-footer');
 const optionsCloseElement = document.getElementById('receiver-options-close');
 const seekPreviewElement = document.getElementById('receiver-seek-preview');
 const seekFrameElement = document.getElementById('receiver-seek-frame');
-const seekImageElement = document.getElementById('receiver-seek-image');
+let seekImageElement = document.getElementById('receiver-seek-image');
 const seekTimeElement = document.getElementById('receiver-seek-time');
 const errorElement = document.getElementById('receiver-error');
 const errorTitleElement = document.getElementById('receiver-error-title');
@@ -107,6 +107,7 @@ let pendingThumbnailPlaylist = '';
 let thumbnailSprite = null;
 let thumbnailRenderReported = false;
 let thumbnailRenderKey = '';
+let pendingThumbnailImage = null;
 let controlsTimer = null;
 let controlsGeneration = 0;
 let menuSection = 'audio';
@@ -2902,6 +2903,7 @@ function parseThumbnailVtt(text, playlistUrl) {
 }
 
 function prepareThumbnailCues(playlistUrl, sprite = null) {
+  pendingThumbnailImage = null;
   ++thumbnailRequestId;
   pendingThumbnailPlaylist = playlistUrl || '';
   thumbnailCues = [];
@@ -3039,6 +3041,56 @@ function applyThumbnailCrop(cue) {
 }
 
 function renderThumbnailCue(cue) {
+  if (!currentPresentation?.isRecording) return renderStandardThumbnailCue(cue);
+  if (!seekImageElement || !seekFrameElement) return false;
+  const visible = Boolean(thumbnailRenderKey) && !seekFrameElement.hidden;
+  if (!cue?.imageUrl) {
+    pendingThumbnailImage = null;
+    return visible;
+  }
+  const cropKey = Array.isArray(cue.crop) ? cue.crop.join(',') : cue.spriteFrame;
+  const key = cue.imageUrl + '|' + (cropKey ?? 'full');
+  if (seekImageElement.dataset.sourceUrl === cue.imageUrl && seekImageElement.complete && seekImageElement.naturalWidth) {
+    pendingThumbnailImage = null;
+    if (visible && thumbnailRenderKey === key) return true;
+    thumbnailRenderKey = key;
+    return applyThumbnailCrop(cue);
+  }
+  if (pendingThumbnailImage?.url === cue.imageUrl) {
+    Object.assign(pendingThumbnailImage, {cue, key});
+    return visible;
+  }
+  const request = {url:cue.imageUrl, cue, key, generation:thumbnailRequestId};
+  pendingThumbnailImage = request;
+  const image = new Image();
+  image.id = 'receiver-seek-image';
+  image.alt = '';
+  image.dataset.sourceUrl = cue.imageUrl;
+  image.onload = async () => {
+    try { await image.decode?.(); } catch (_) { /* A loaded JPEG may still be drawable. */ }
+    if (pendingThumbnailImage !== request || request.generation !== thumbnailRequestId) return;
+    pendingThumbnailImage = null;
+    if (!Number.isFinite(previewSeekPosition) || !image.naturalWidth) return;
+    seekImageElement.replaceWith(image);
+    seekImageElement = image;
+    thumbnailRenderKey = request.key;
+    applyThumbnailCrop(request.cue);
+    showSeekPreview(previewSeekPosition, false, null, true);
+  };
+  image.onerror = () => {
+    if (pendingThumbnailImage !== request || request.generation !== thumbnailRequestId) return;
+    pendingThumbnailImage = null;
+    if (!thumbnailRenderReported) {
+      thumbnailRenderReported = true;
+      sendReceiverMessage({type:'thumbnail-status',state:'image-error',playlist:thumbnailCues.length > 0,
+        sprite:Boolean(thumbnailSprite),cueCount:thumbnailCues.length});
+    }
+  };
+  image.src = cue.imageUrl;
+  return visible;
+}
+
+function renderStandardThumbnailCue(cue) {
   if (!seekImageElement || !seekFrameElement) {
     return false;
   }
@@ -3140,6 +3192,8 @@ function showSeekPreview(positionSeconds, autoHide = false, rangeOverride = null
 }
 
 function hideSeekPreview() {
+  pendingThumbnailImage = null;
+  if (currentPresentation?.isRecording) thumbnailRenderKey = '';
   seekPreviewTimer = clearTimer(seekPreviewTimer);
   if (seekPreviewFrame !== null) {
     cancelAnimationFrame(seekPreviewFrame);
