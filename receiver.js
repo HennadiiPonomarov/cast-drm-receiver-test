@@ -4137,6 +4137,49 @@ playerManager.setMessageInterceptor(
     return request;
   });
 
+playerManager.setMediaPlaybackInfoHandler((loadRequest, playbackConfig) => {
+  playbackHasError = false;
+  playbackStopped = false;
+  playbackEnded = false;
+  hideError();
+  hideEnd();
+  showLoader();
+  const drm = sweetPlaybackData(
+    loadRequest.media?.customData || loadRequest.customData || {});
+
+  // A PlaybackConfig can be reused between loads. Clear the DRM-specific
+  // values first so a clear channel cannot inherit a prior movie's license.
+  playbackConfig.licenseUrl = undefined;
+  playbackConfig.protectionSystem = undefined;
+  playbackConfig.licenseRequestHandler = undefined;
+  playbackConfig.shakaConfig = receiverCore.createShakaPlaybackConfig(
+      drm, () => new shaka.abr.SimpleAbrManager());
+  playbackConfig.enableUITextDisplayer = true;
+
+  if (drm.licenseUrl) {
+    playbackConfig.licenseUrl = drm.licenseUrl;
+    playbackConfig.protectionSystem = cast.framework.ContentProtection.WIDEVINE;
+    // CAF maps licenseUrl for the legacy player. With Shaka HLS enabled, also
+    // provide the EME key-system mapping explicitly: live Widevine HLS uses
+    // the same signed license endpoint as VOD, but is initialized by Shaka.
+    playbackConfig.shakaConfig = {
+      ...playbackConfig.shakaConfig,
+      drm: {
+        servers: {
+          'com.widevine.alpha': drm.licenseUrl,
+        },
+      },
+    };
+  }
+
+  if (drm.licenseHeaders) {
+    playbackConfig.licenseRequestHandler = requestInfo => {
+      Object.assign(requestInfo.headers, drm.licenseHeaders);
+    };
+  }
+
+  return playbackConfig;
+});
 
 function sanitizeErrorValue(value, maxLength = 240) {
   if (value === null || value === undefined) {
@@ -4495,6 +4538,10 @@ context.addCustomMessageListener(TRACKS_CHANNEL, event => {
 });
 
 const options = new cast.framework.CastReceiverOptions();
+// Widevine CMAF HLS must use Shaka. MPL is legacy and stalls after buffering
+// encrypted fMP4 segments on this receiver. HLS segment format fields above
+// are intentionally limited to clear MPEG-TS streams: they apply to MPL only.
+options.useShakaForHls = true;
 options.customNamespaces = {
   [TRACKS_CHANNEL]: cast.framework.system.MessageType.JSON,
 };
