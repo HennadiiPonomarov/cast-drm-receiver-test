@@ -78,7 +78,7 @@
   let startupTimer, stage, startupHint;
   let qualityLimit = 'Auto', measuredSize = '', ladderInfo = '';
   function drawBadge() {
-    if (badge) badge.textContent = 'hls.js 1.6.13 · all streams test 39' +
+    if (badge) badge.textContent = 'hls.js 1.6.13 · all streams test 40' +
       (stage ? ' · ' + stage : '') + (measuredSize ? ' · ' + qualityLimit + ' → ' + measuredSize : '') +
       (ladderInfo ? ' · ' + ladderInfo : '');
   }
@@ -404,7 +404,7 @@
   }
   video.addEventListener('durationchange', () => { if (!loading) reportDuration(); });
   video.addEventListener('loadedmetadata', () => {
-    if (!engine || !loading) return;
+    if (!engine || !loading || video.readyState < 1) return;
     loading = false;
     measureVideo();
     if (subtitlesOff) engine.subtitleTrack = -1;
@@ -419,13 +419,17 @@
       off:replacementTracks?.off,
     });
   });
-  video.addEventListener('playing', () => { if (engine) { finishStartup(); mark(''); } });
+  video.addEventListener('playing', () => {
+    if (!engine || loading || video.paused || video.ended || video.readyState < 2) return;
+    finishStartup();
+    mark('');
+    emit('PLAYING');
+  });
   video.addEventListener('error', () => {
     if (engine && video.error) fail('VIDEO_ERROR_' + video.error.code);
   });
-  for (const [dom, app] of [['timeupdate','TIME_UPDATE'],['playing','PLAYING'],['pause','PAUSE']]) {
-    video.addEventListener(dom, () => { if (engine) emit(app); });
-  }
+  video.addEventListener('timeupdate', () => { if (engine && !loading) emit('TIME_UPDATE'); });
+  video.addEventListener('pause', () => { if (engine && !loading && video.paused && !video.ended) emit('PAUSE'); });
   video.addEventListener('waiting', () => { if (engine) emit('BUFFERING',{isBuffering:true}); });
   video.addEventListener('canplay', () => { if (engine) emit('BUFFERING',{isBuffering:false}); });
   video.addEventListener('ended', () => {
@@ -480,7 +484,7 @@
       const bus = transport.getCastMessageBus(ns, sdk.CastMessageBus.MessageType.JSON);
       buses.set(ns, bus); bus.onMessage = event => {
         if (event.data?.type === 'movie-test-trace-read') {
-          bus.send(event.senderId, {type:'movie-test-trace', build:39, trace:trace.slice()});
+          bus.send(event.senderId, {type:'movie-test-trace', build:40, trace:trace.slice()});
         } else fn(event);
       };
     },

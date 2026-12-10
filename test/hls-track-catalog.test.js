@@ -54,6 +54,8 @@ function harness() {
     return request;
   });
   return {
+    fire(name, state) { Object.assign(video, state); events[name]?.forEach(fn => fn()); },
+    listen(name, fn) { mgr.addEventListener(name, fn); },
     load(data) {
       media.onLoad({data:{autoplay:false,media:{contentId:'fixture',customData:{contentKey:'film', contentKind:'movie', ...data}}}});
       return hls;
@@ -66,6 +68,22 @@ function harness() {
   };
 }
 const t = (name,lang,extra = {}) => ({name,lang,...extra});
+
+test('switching live channels ignores queued media events before the replacement has data', () => {
+  const h = harness(), states = [];
+  h.load({contentKind:'live', contentKey:'live:A'}); h.ready();
+  for (const name of ['PLAYER_LOAD_COMPLETE','PLAYING','PAUSE']) h.listen(name, () => states.push(name));
+  h.load({contentKind:'live', contentKey:'live:B'});
+  h.fire('loadedmetadata', {readyState:0, paused:true});
+  h.fire('playing', {}); h.fire('pause', {});
+  assert.deepEqual(states, []);
+  h.fire('loadedmetadata', {readyState:1});
+  h.fire('playing', {readyState:3, paused:false});
+  h.fire('pause', {}); // stale pause from A, B is still playing
+  assert.deepEqual(states, ['PLAYER_LOAD_COMPLETE','PLAYING']);
+  h.fire('pause', {paused:true});
+  assert.equal(states.at(-1),'PAUSE');
+});
 
 test('replacement LOAD remaps renamed/reordered tracks without applying a stale numeric ID', () => {
   const h = harness();
