@@ -2304,9 +2304,17 @@ function applySenderSubtitleStyle(message) {
   applySubtitlePreset(preset);
 }
 
+let lastReportedAudioId = -1;
+function confirmedAudioId() {
+  try {
+    const manager = playerManager.getAudioTracksManager();
+    const id = receiverCore.trackIdOrNone(manager.getActiveId());
+    return id >= 0 ? id : receiverCore.trackIdOrNone(manager.getActiveTrack?.()?.trackId);
+  } catch (_) { return -1; }
+}
 function optionItems(section = menuSection) {
   if (section === 'audio') {
-    const activeId = receiverCore.trackIdOrNone(playerManager.getAudioTracksManager().getActiveId());
+    const activeId = confirmedAudioId();
     return audioTrackCatalog.map(track => ({
       id: track.trackId,
       kind: 'audio-track',
@@ -2647,7 +2655,7 @@ function isPresentationStartTerminalEvent() {
 
 function activeTrackSelection() {
   try {
-    const audioId = playerManager.getAudioTracksManager().getActiveId();
+    const audioId = confirmedAudioId();
     const subtitleIds = playerManager.getTextTracksManager().getActiveIds();
     return {
       audioId: receiverCore.trackIdOrNone(audioId),
@@ -2671,6 +2679,7 @@ function notifyTrackSelection(requestedSelection = null) {
     contentKey: currentPresentation?.contentKey || '',
     loadId: currentPresentation?.loadId ?? null,
     ...selection,
+    audioId: confirmedAudioId(),
   });
 }
 
@@ -3317,15 +3326,9 @@ function sendTrackCatalog() {
     const audioTracks = audioTrackCatalog.map(toTrackPayload);
     const subtitleTracks = subtitleTrackCatalog.map(toTrackPayload);
     const activeTracks = activeTrackSelection();
-    const requestedAudioId = Number(currentPresentation?.selectedAudioId);
     const requestedSubtitleId = Number(currentPresentation?.selectedSubtitleId);
-    const reportedAudioId = activeTracks.audioId >= 0
-      ? activeTracks.audioId
-      : (Number.isFinite(requestedAudioId)
-          && audioTrackCatalog.some(
-            track => sameTrackId(track.trackId, requestedAudioId))
-        ? requestedAudioId
-        : -1);
+    const reportedAudioId = confirmedAudioId();
+    lastReportedAudioId = reportedAudioId;
     const reportedSubtitleId = activeTracks.subtitleId >= 0
       ? activeTracks.subtitleId
       : (Number.isFinite(requestedSubtitleId) && requestedSubtitleId >= 0
@@ -3373,7 +3376,7 @@ function restoreRequestedTrackSelection() {
 
     if (Number.isFinite(requestedAudioId) && requestedAudioId >= 0) {
       if (audioManager.getTrackById(requestedAudioId)) {
-        if (receiverCore.trackIdOrNone(audioManager.getActiveId()) !== requestedAudioId) {
+        if (confirmedAudioId() !== requestedAudioId) {
           audioManager.setActiveById(requestedAudioId);
         }
       } else {
@@ -4421,6 +4424,7 @@ playerManager.addEventListener(
 
 if (cast.framework.events.EventType.TIME_UPDATE) {
   playerManager.addEventListener(cast.framework.events.EventType.TIME_UPDATE, () => {
+    if (currentPresentation && confirmedAudioId() !== lastReportedAudioId) sendTrackCatalog();
     if (pendingSeek !== null) {
       const actualPosition = playerManager.getCurrentTimeSec();
       if (Number.isFinite(actualPosition) && Math.abs(actualPosition - pendingSeek) < 2.5) {
