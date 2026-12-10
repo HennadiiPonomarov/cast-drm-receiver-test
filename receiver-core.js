@@ -284,7 +284,24 @@
     };
   }
 
+  function parseThumbnailManifest(body, baseUrl, parseVtt) {
+    const source = body.trim();
+    if (!source.startsWith('{')) return {cues: parseVtt(source, baseUrl), sprite: null};
+    const descriptor = JSON.parse(source);
+    const cols = Number(descriptor.columns), rows = Number(descriptor.rows);
+    const interval = Number(descriptor.interval);
+    if (![cols, rows].every(n => Number.isSafeInteger(n) && n > 0) ||
+        !Number.isFinite(interval) || interval <= 0 ||
+        typeof descriptor.image_url !== 'string' || !descriptor.image_url.trim()) {
+      return {cues: [], sprite: null};
+    }
+    const url = new URL(descriptor.image_url, baseUrl);
+    if (url.protocol === 'http:') url.protocol = 'https:';
+    return {cues: [], sprite: url.protocol === 'https:' ? {imageUrl: url.href, cols, rows, interval} : null};
+  }
+
   return Object.freeze({
+    parseThumbnailManifest,
     playbackSeekWindow,
     resolveUiLanguage,
     allowsPlaybackRate,

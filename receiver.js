@@ -2941,9 +2941,10 @@ async function loadPendingThumbnailCues() {
     }
     const body = await response.text();
     if (requestId === thumbnailRequestId) {
-      const cues = parseThumbnailVtt(body, playlistUrl);
+      const {cues, sprite} = receiverCore.parseThumbnailManifest(body, response.url || playlistUrl, parseThumbnailVtt);
       thumbnailCues = cues;
-      if (Number.isFinite(previewSeekPosition)) renderThumbnailCue(thumbnailCueAt(previewSeekPosition));
+      if (sprite) thumbnailSprite = sprite;
+      if (Number.isFinite(previewSeekPosition)) showSeekPreview(previewSeekPosition, false, null, true);
       sendReceiverMessage({
         type: 'thumbnail-status',
         state: 'ready',
