@@ -3394,8 +3394,7 @@ function restoreRequestedTrackSelection() {
         ready = false;
       }
     }
-    if (!currentPresentation.initialAudioName && requestedAudioId < 0
-        && (currentPresentation.isMovie || currentPresentation.isSeries)) {
+    if (!currentPresentation.initialAudioName && requestedAudioId < 0) {
       const tracks = audioManager.getTracks();
       const activeId = confirmedAudioId();
       // When casting before the local player starts it may not have a track
