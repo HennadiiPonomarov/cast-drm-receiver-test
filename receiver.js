@@ -2742,7 +2742,9 @@ function applySelectedOption() {
       loadObserved: false,
       expiresAt: Date.now() + 60000,
     };
-    closeOptionsAndRestoreFocus('quality');
+    closeOptionsAndRestoreFocus('quality', false);
+    // A disconnected sender may never answer. Don't leave the bar pinned forever.
+    scheduleControlsHide(60000);
     sendReceiverMessage(request);
     return;
   }
@@ -3102,7 +3104,7 @@ function hideSeekPreview() {
   }
 }
 
-function resetPresentationLayers() {
+function resetPresentationLayers(keepQualityBar = false) {
   pendingSeek = null;
   previewSeekPosition = null;
   if (seekPreviewFrame !== null) {
@@ -3128,7 +3130,11 @@ function resetPresentationLayers() {
   hideError();
   hideEnd();
   hideNativeMetadataHeader();
-  hidePause();
+  if (keepQualityBar) {
+    closeOptionsAndRestoreFocus('quality', false);
+  } else {
+    hidePause();
+  }
   hideSeekPreview();
   hideReceiverStatus();
 }
@@ -4080,7 +4086,7 @@ playerManager.setMessageInterceptor(cast.framework.messages.MessageType.LOAD, lo
   }
   audioTrackCatalog = [];
   subtitleTrackCatalog = [];
-  resetPresentationLayers();
+  resetPresentationLayers(usesCustomControls() && isReplacementLoadActive());
   updateControlAvailability();
   // Keep the receiver intro visible until playback really begins.
   if (usesNativeControls()) {
@@ -4516,7 +4522,9 @@ context.addCustomMessageListener(TRACKS_CHANNEL, event => {
       applySenderSubtitleStyle(message);
     } else if (message?.type === 'quality-catalog') {
       applyQualityCatalog(message);
-    } else if (message?.type === 'quality-applied' && pendingControlAfterLoad) {
+    } else if (message?.type === 'quality-applied' && pendingControlAfterLoad
+        && message.contentKey === currentPresentation?.contentKey
+        && message.loadId === currentPresentation?.loadId) {
       pendingControlAfterLoad.loadObserved = true;
       restorePendingControlAfterLoad(true);
     } else if (message?.type === 'seek-preview' && usesCustomControls()) {
