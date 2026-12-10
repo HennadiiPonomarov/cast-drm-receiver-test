@@ -57,7 +57,13 @@
       if (!data.licenseUrl && (data.protectionSystem === 'WIDEVINE' || data.drm?.type === 'DRM_WIDEVINE')) {
         return fail('WIDEVINE_LICENSE_MISSING');
       }
+      let licenseXhr, licenseStarted = false;
       const drm = data.licenseUrl ? {
+        licenseXhrSetup(xhr) {
+          licenseXhr = xhr;
+          licenseStarted = false;
+          xhr.addEventListener('loadstart', () => { if (licenseXhr === xhr) licenseStarted = true; });
+        },
         emeEnabled: true,
         requireKeySystemAccessOnStart: true,
         drmSystems: {'com.widevine.alpha': {
@@ -73,7 +79,19 @@
         const cause = e.error?.name;
         const named = ['NotSupportedError', 'InvalidStateError', 'QuotaExceededError',
           'NotAllowedError', 'OperationError', 'TypeError'].includes(cause);
-        fail(e.details === 'keySystemNoKeys' && named ? e.details + ':' + cause : e.details || 'HLS_ERROR');
+        let code = e.details || 'HLS_ERROR';
+        if (e.type === 'keySystemError' || code === 'keySystemNoKeys') {
+          const message = String(e.error?.message || '');
+          const reason = /not encountered in playlist/.test(message) ? 'KID_NOT_IN_PLAYLIST'
+            : /schm.*missing/.test(message) ? 'INIT_BOX'
+            : /Unable to find format for key-system/.test(message) ? 'KEY_FORMAT'
+            : named ? cause : '';
+          const stage = !data.licenseUrl ? 'NO_LICENSE_URL' : !licenseXhr ? 'BEFORE_LICENSE'
+            : licenseXhr.status ? 'HTTP_' + licenseXhr.status
+            : licenseStarted ? 'NO_HTTP_STATUS' : 'LICENSE_SETUP';
+          code += ' / ' + [reason, stage].filter(Boolean).join(' / ');
+        }
+        fail(code);
       });
       hls.on(Hls.Events.MEDIA_ATTACHED, () => { if (engine === hls) hls.loadSource(url); });
       hls.on(Hls.Events.MANIFEST_PARSED, () => {

@@ -35,6 +35,13 @@ test('movie receiver handles Cast LOAD with Widevine, bookmark and clear replace
   assert.equal(player.config.emeEnabled, true);
   assert.equal(player.config.startPosition, 32);
   assert.equal(player.url, 'https://example.test/movie.m3u8');
+  const error = {fatal:true, details:'keySystemNoKeys', error:{message:'Key ID private not encountered in playlist'}};
+  player.handlers.error(null, error);
+  assert.equal(failure, 'keySystemNoKeys / KID_NOT_IN_PLAYLIST / BEFORE_LICENSE');
+  load({licenseUrl:'https://example.test/license'});
+  player.config.licenseXhrSetup({status:403, addEventListener() {}});
+  player.handlers.error(null, {...error, error:{name:'OperationError'}});
+  assert.equal(failure, 'keySystemNoKeys / OperationError / HTTP_403');
   load({});
   assert.equal(protectedPlayer.destroyed, true);
   assert.equal(player.config.emeEnabled, undefined);
