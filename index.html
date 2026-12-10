@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8">
     <meta name="sweet-receiver-version" content="0.0.8">
-    <meta name="sweet-receiver-build" content="28">
+    <meta name="sweet-receiver-build" content="29">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>SWEET Cast Lab Receiver</title>
     <script src="https://www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js"></script>
@@ -337,20 +337,18 @@
 
       #receiver-native-header-title {
         margin: 0;
-        overflow: hidden;
         color: #f7fafb;
         font: 650 28px/1.18 'Inter', Arial, sans-serif;
-        text-overflow: ellipsis;
-        white-space: nowrap;
+        white-space: normal;
+        overflow-wrap: break-word;
       }
 
       #receiver-native-header-subtitle {
         margin-top: 7px;
-        overflow: hidden;
         color: rgba(247, 250, 251, 0.72);
         font: 500 18px/1.28 'Inter', Arial, sans-serif;
-        text-overflow: ellipsis;
-        white-space: nowrap;
+        white-space: normal;
+        overflow-wrap: break-word;
       }
 
       @media (max-width: 900px) {
@@ -434,11 +432,10 @@
       #receiver-transition-title,
       #receiver-end-title {
         margin: 0;
-        overflow: hidden;
         color: #f7fafb;
         font: 650 28px/1.18 'Inter', Arial, sans-serif;
-        text-overflow: ellipsis;
-        white-space: nowrap;
+        white-space: normal;
+        overflow-wrap: break-word;
       }
 
       #receiver-transition-meta,
@@ -522,11 +519,10 @@
 
       #receiver-pause-title {
         margin: 0;
-        overflow: hidden;
         color: #f7fafb;
         font: 650 24px/1.2 'Inter', Arial, sans-serif;
-        text-overflow: ellipsis;
-        white-space: nowrap;
+        white-space: normal;
+        overflow-wrap: break-word;
       }
 
       #receiver-pause-meta {
@@ -557,6 +553,7 @@
       }
 
       #receiver-channel-artwork {
+        flex: 0 0 auto;
         width: 72px;
         height: 72px;
         border-radius: 5px;
@@ -564,15 +561,15 @@
       }
 
       #receiver-channel-name {
-        overflow: hidden;
         color: #f7fafb;
         font: 650 26px/1.2 'Inter', Arial, sans-serif;
-        text-overflow: ellipsis;
-        white-space: nowrap;
+        white-space: normal;
+        overflow-wrap: break-word;
       }
 
       #receiver-channel-epg {
         display: grid;
+        grid-template-columns: minmax(0, 1fr);
         gap: 6px;
         margin-top: 4px;
       }
@@ -597,9 +594,8 @@
       }
 
       .receiver-channel-epg-title {
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
+        white-space: normal;
+        overflow-wrap: break-word;
       }
 
       #receiver-pause.channel-presentation #receiver-pause-heading,
