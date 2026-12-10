@@ -16,7 +16,7 @@
   const keys = words => Object.fromEntries(words.split(' ').map(key => [key, key]));
   let engine = null, loading = false, current = null, style = {};
   let reportedDuration = 0;
-  let sourceHeight = -1, replacementTracks = null;
+  let replacementTracks = null;
   const playbackData = r => r?.media?.customData?.sweetPlayback || r?.customData?.sweetPlayback || r?.media?.customData || {};
   const preference = t => t && (t.name || t.lang) ? {name:t.name, lang:t.lang, assocLang:t.assocLang} : undefined;
   const badge = document.querySelector('#receiver-build');
@@ -29,7 +29,7 @@
   const mark = value => {
     stage = value;
     record(value || 'PLAYING');
-    if (badge) badge.textContent = 'hls.js 1.6.13 · all streams test 12' + (value ? ' · ' + value : '');
+    if (badge) badge.textContent = 'hls.js 1.6.13 · all streams test 13' + (value ? ' · ' + value : '');
   };
   function finishStartup() {
     clearTimeout(startupTimer);
@@ -133,7 +133,6 @@
       // recording: honor the sender's position, including an explicit zero.
       const startPosition = !live && Number.isFinite(request.currentTime) && request.currentTime >= 0
         ? request.currentTime : recording ? 0 : -1;
-      sourceHeight = Number(data.maxHeight) || -1;
       const hls = new Hls({...drm, ...probe, startPosition,
         ...(replacementTracks?.audio && {audioPreference:replacementTracks.audio}),
         ...(replacementTracks?.subtitle && {subtitlePreference:replacementTracks.subtitle}),
@@ -236,14 +235,6 @@
   media.onStop = event => { clear(); defaultStop(event); emit('REQUEST_STOP'); };
   const manager = {
     isLoadingTracks: () => loading,
-    switchQuality(height) {
-      if (!engine || !engine.levels?.length || (sourceHeight > 0 && (height < 0 || height > sourceHeight))) return false;
-      const level = height < 0 ? -1 : engine.levels.findIndex(l => l.height === height);
-      if (height >= 0 && level < 0) return false;
-      engine.autoLevelCapping = level;
-      engine.loadLevel = level; // Switch at a fragment boundary without tearing down the media element.
-      return true;
-    },
     // Playback is configured in media.onLoad; never call the CAF/Shaka hook.
     setMediaPlaybackInfoHandler() {},
     setMessageInterceptor: (type, fn) => intercept.set(type, fn),
@@ -260,7 +251,7 @@
       const bus = transport.getCastMessageBus(ns, sdk.CastMessageBus.MessageType.JSON);
       buses.set(ns, bus); bus.onMessage = event => {
         if (event.data?.type === 'movie-test-trace-read') {
-          bus.send(event.senderId, {type:'movie-test-trace', build:12, trace:trace.slice()});
+          bus.send(event.senderId, {type:'movie-test-trace', build:13, trace:trace.slice()});
         } else fn(event);
       };
     },

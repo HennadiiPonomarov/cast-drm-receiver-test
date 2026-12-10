@@ -6,7 +6,7 @@ const path = require('node:path');
 
 test('movie receiver handles Cast LOAD with Widevine, bookmark and clear replacement', () => {
   const events = {};
-  const video = {style: {}, addEventListener(k,fn) {events[k]=fn;}};
+  const video = {style: {}, play:async () => {}, addEventListener(k,fn) {events[k]=fn;}};
   const host = {attachShadow: () => ({append() {}})};
   let media, player, failure, timeout;
   class MediaManager {
@@ -88,13 +88,10 @@ test('movie receiver handles Cast LOAD with Widevine, bookmark and clear replace
   original.audioTrack = 1;
   original.subtitleTracks = [{name:'Polski',lang:'pl'}];
   original.subtitleTrack = 0;
-  assert.equal(mgr.switchQuality(720),true);
-  assert.equal(player,original);
-  assert.equal(original.loadLevel,1);
-  assert.equal(original.audioTrack,1);
-  assert.equal(original.subtitleTrack,0);
-  assert.equal(mgr.switchQuality(1080),false);
-  load({contentKey:'film', maxHeight:1080});
+  load({contentKey:'film', maxHeight:250, qualityReplacement:true});
+  player.levels = [{height:144},{height:240},{height:360}];
+  player.handlers.manifest();
+  assert.equal(player.autoLevelCapping,1);
   assert.equal(player.config.audioPreference.name,'English');
   assert.equal(player.config.subtitlePreference.name,'Polski');
   player.audioTracks = original.audioTracks.slice().reverse();

@@ -2761,14 +2761,6 @@ function applySelectedOption() {
     showSubtitleStyleOptions();
     return;
   } else if (item.kind === 'quality') {
-    if (playerManager.switchQuality?.(item.id)) {
-      currentPresentation.maxHeight = item.id;
-      updateControlLabels();
-      closeOptionsAndRestoreFocus('quality');
-      sendReceiverMessage({type:'quality-switched', contentKey:currentPresentation.contentKey,
-        loadId:currentPresentation.loadId, maxHeight:item.id});
-      return;
-    }
     rememberTrackTimeline();
     const tracks = activeTrackSelection();
     const request = {
@@ -3571,12 +3563,16 @@ function applyQualityCatalog(message) {
   if (contentKey && contentKey !== currentPresentation.contentKey) {
     return;
   }
+  if (message.loadId != null && message.loadId !== currentPresentation.loadId) return;
   const qualityOptions = normalizedQualityOptions(message?.options);
   if (qualityOptions.length === 0) {
     return;
   }
   currentPresentation.qualityOptions = qualityOptions;
-  if (hasOwn(message, 'maxHeight')) {
+  // The old load may still publish its Auto selection while the sender is
+  // preparing the requested replacement. Keep its catalog, not its selection.
+  if (hasOwn(message, 'maxHeight') && !(pendingControlAfterLoad?.control === 'quality'
+      && Date.now() <= pendingControlAfterLoad.expiresAt)) {
     currentPresentation.maxHeight = normalizedMaxHeight(message.maxHeight);
   }
   updateControlAvailability();
