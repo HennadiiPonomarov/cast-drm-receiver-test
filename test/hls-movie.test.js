@@ -51,8 +51,11 @@ test('movie receiver handles Cast LOAD with Widevine, bookmark and clear replace
   load({});
   assert.equal(protectedPlayer.destroyed, true);
   assert.equal(player.config.emeEnabled, undefined);
+  player.handlers.error(null, {fatal:false, details:'internalException', event:'manifest',
+    error:{name:'TypeError', stack:'at f (https://example.test/hls.min.js:1:321)'}});
+  player.handlers.error(null, {fatal:false, details:'bufferStalledError'});
   timeout();
-  assert.equal(failure, 'START_TIMEOUT / MANIFEST');
+  assert.equal(failure, 'START_TIMEOUT / MANIFEST / internalException:manifest:TypeError:1:321');
   load({manifestType:'DASH'});
   assert.equal(failure, 'DASH_NOT_SUPPORTED');
   load({contentKind:'recording'});

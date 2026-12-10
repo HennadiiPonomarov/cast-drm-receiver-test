@@ -19,7 +19,7 @@
   let startupTimer, stage, startupHint;
   const mark = value => {
     stage = value;
-    if (badge) badge.textContent = 'hls.js 1.6.13 · movie test 4' + (value ? ' · ' + value : '');
+    if (badge) badge.textContent = 'hls.js 1.6.13 · movie test 5' + (value ? ' · ' + value : '');
   };
   function finishStartup() {
     clearTimeout(startupTimer);
@@ -76,7 +76,7 @@
         return fail('WIDEVINE_LICENSE_MISSING');
       }
       const byTrack = new WeakMap();
-      let sawLicense = false, firstDrmError;
+      let sawLicense = false, firstDrmError, firstException;
       const drm = data.licenseUrl ? {
         licenseXhrSetup(xhr, _url, context) {
           sawLicense = true;
@@ -98,7 +98,15 @@
         if (engine !== hls) return;
         if (!e.fatal) {
           if (!firstDrmError && e.type === 'keySystemError') firstDrmError = e.details;
-          startupHint = firstDrmError || e.details;
+          if (!firstException && e.details === 'internalException') {
+            const event = Object.values(Hls.Events).includes(e.event) ? e.event : 'EVENT';
+            const name = ['TypeError','RangeError','ReferenceError','InvalidStateError','NotSupportedError']
+              .includes(e.error?.name) ? e.error.name : 'Error';
+            // Only report a bundle line/column, never a URL, stack or exception message.
+            const frame = /hls\.min\.js:(\d{1,8}:\d{1,8})\b/.exec(String(e.error?.stack || ''));
+            firstException = [e.details, event, name, frame?.[1]].filter(Boolean).join(':');
+          }
+          startupHint = firstException || firstDrmError || e.details;
           return;
         }
         // Only expose standard exception names, never URLs, headers or license payloads.
@@ -133,7 +141,9 @@
           hls.autoLevelCapping = Math.max(0, cap);
         }
         video.autoplay = request.autoplay !== false;
-        if (video.autoplay) video.play().catch(e => {
+        if (video.autoplay) Promise.resolve().then(() => {
+          if (engine === hls) return video.play();
+        }).catch(e => {
           if (engine === hls && e.name !== 'AbortError') fail('PLAY_' + e.name);
         });
       });
