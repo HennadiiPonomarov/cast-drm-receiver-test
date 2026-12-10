@@ -34,6 +34,41 @@ if (versionBadge && receiverVersion) {
   versionBadge.hidden = false;
 }
 let requestedPlaybackRate = 1;
+const buildLabel = versionBadge?.textContent || '';
+let startSample = null;
+let firstReceiverLoad = true;
+let cancelFrameProbe = null;
+function resetStartSample() {
+  cancelFrameProbe?.();
+  cancelFrameProbe = null;
+  startSample = null;
+  if (versionBadge) versionBadge.textContent = buildLabel;
+}
+function finishStartSample(sample, label) {
+  if (!sample || startSample !== sample || sample.done || sample.ready == null) return;
+  sample.done = true;
+  const end = performance.now();
+  const seconds = ms => (ms / 1000).toFixed(1) + 's';
+  const parts = [buildLabel];
+  if (sample.first) parts.push('boot ' + seconds(sample.load));
+  parts.push('load ' + seconds(sample.ready - sample.load), label + ' ' + seconds(end - sample.ready));
+  if (versionBadge) versionBadge.textContent = parts.join(' · ');
+}
+function probeStartupFrame() {
+  const sample = startSample;
+  const video = receiverVideo();
+  if (!sample || sample.done || sample.ready == null || cancelFrameProbe) return;
+  if (typeof video?.requestVideoFrameCallback === 'function') {
+    const handle = video.requestVideoFrameCallback(() => {
+      if (startSample !== sample) return;
+      cancelFrameProbe = null;
+      finishStartSample(sample, 'frame');
+    });
+    cancelFrameProbe = () => video.cancelVideoFrameCallback?.(handle);
+  } else if (sample.playing) {
+    finishStartSample(sample, 'playing');
+  }
+}
 const RECEIVER_PLAYBACK_RATES = Object.freeze([0.25, 0.5, 0.75, 1, 1.25, 1.5, 2]);
 const RECEIVER_PICTURE_MODES = Object.freeze(['fit', 'fill', 'fixed-width', 'fixed-height']);
 let receiverPictureMode = 'fit';
@@ -110,6 +145,7 @@ let playbackEnded = false;
 let currentPresentation = null;
 let thumbnailCues = [];
 let thumbnailRequestId = 0;
+let pendingThumbnailPlaylist = '';
 let thumbnailSprite = null;
 let thumbnailRenderReported = false;
 let thumbnailRenderKey = '';
@@ -2303,6 +2339,7 @@ function applySenderSubtitleStyle(message) {
 }
 
 let lastReportedAudioId = -1;
+let nextAudioPoll = 0;
 function confirmedAudioId() {
   try {
     const manager = playerManager.getAudioTracksManager();
@@ -2859,8 +2896,9 @@ function parseThumbnailVtt(text, playlistUrl) {
   return cues.sort((left, right) => left.start - right.start);
 }
 
-async function loadThumbnailCues(playlistUrl, sprite = null) {
-  const requestId = ++thumbnailRequestId;
+function prepareThumbnailCues(playlistUrl, sprite = null) {
+  ++thumbnailRequestId;
+  pendingThumbnailPlaylist = playlistUrl || '';
   thumbnailCues = [];
   thumbnailRenderReported = false;
   thumbnailRenderKey = '';
@@ -2874,9 +2912,13 @@ async function loadThumbnailCues(playlistUrl, sprite = null) {
     sprite: Boolean(thumbnailSprite),
     cueCount: 0,
   });
-  if (!playlistUrl) {
-    return;
-  }
+}
+
+async function loadPendingThumbnailCues() {
+  const playlistUrl = pendingThumbnailPlaylist;
+  if (!playlistUrl) return;
+  pendingThumbnailPlaylist = '';
+  const requestId = thumbnailRequestId;
   try {
     const response = await fetch(playlistUrl, {credentials: 'omit'});
     if (!response.ok) {
@@ -2892,9 +2934,11 @@ async function loadThumbnailCues(playlistUrl, sprite = null) {
       });
       return;
     }
-    const cues = parseThumbnailVtt(await response.text(), playlistUrl);
+    const body = await response.text();
     if (requestId === thumbnailRequestId) {
+      const cues = parseThumbnailVtt(body, playlistUrl);
       thumbnailCues = cues;
+      if (Number.isFinite(previewSeekPosition)) renderThumbnailCue(thumbnailCueAt(previewSeekPosition));
       sendReceiverMessage({
         type: 'thumbnail-status',
         state: 'ready',
@@ -3010,7 +3054,7 @@ function renderThumbnailCue(cue) {
     }
     // The time label is meaningful only together with an actual preview frame.
     if (Number.isFinite(previewSeekPosition)) {
-      showSeekPreview(previewSeekPosition, false);
+      showSeekPreview(previewSeekPosition, false, null, true);
     }
   };
   seekImageElement.onerror = () => {
@@ -3041,17 +3085,21 @@ function renderThumbnailCue(cue) {
   return false;
 }
 
-function showSeekPreview(positionSeconds, autoHide = false, durationOverride = null) {
+function showSeekPreview(positionSeconds, autoHide = false, durationOverride = null, refreshOnly = false) {
   if (!usesCustomControls()) {
     return;
   }
+  void loadPendingThumbnailCues();
   if (isOptionsVisible()) {
     hideOptions();
     showPause(true);
   }
   const position = Math.max(0, Number(positionSeconds) || 0);
   previewSeekPosition = position;
-  seekPreviewTimer = clearTimer(seekPreviewTimer);
+  if (!refreshOnly) {
+    seekPreviewTimer = clearTimer(seekPreviewTimer);
+    if (autoHide) seekPreviewTimer = setTimeout(hideSeekPreview, 1300);
+  }
   const duration = durationOverride !== null && Number.isFinite(Number(durationOverride))
     ? Number(durationOverride)
     : playerManager.getDurationSec();
@@ -3082,9 +3130,6 @@ function showSeekPreview(positionSeconds, autoHide = false, durationOverride = n
       seekPreviewElement.style.left = '50%';
     }
     seekPreviewElement.classList.add('visible');
-  }
-  if (autoHide) {
-    seekPreviewTimer = setTimeout(hideSeekPreview, 1300);
   }
 }
 
@@ -3211,6 +3256,9 @@ function showIdle() {
 }
 
 function enterStoppedState() {
+  resetStartSample();
+  pendingThumbnailPlaylist = '';
+  ++thumbnailRequestId;
   playbackStopped = true;
   playbackEnded = false;
   presentationTerminalGuardUntil = 0;
@@ -3993,6 +4041,10 @@ window.addEventListener('resize', () => {
 // Clear streams relayed by the sender are MPEG-TS; SWEET Widevine HLS uses
 // CMAF/fMP4 SAMPLE-AES segments.
 playerManager.setMessageInterceptor(cast.framework.messages.MessageType.LOAD, loadRequest => {
+  resetStartSample();
+  startSample = {load: performance.now(), first: firstReceiverLoad, ready: null, playing: false, done: false};
+  firstReceiverLoad = false;
+  nextAudioPoll = 0;
   const media = loadRequest.media;
   const customData = sweetPlaybackData(
     media?.customData || loadRequest.customData || {});
@@ -4051,7 +4103,7 @@ playerManager.setMessageInterceptor(cast.framework.messages.MessageType.LOAD, lo
   } else {
     hideTransition();
   }
-  loadThumbnailCues(currentPresentation.thumbnailsPlaylistUrl, {
+  prepareThumbnailCues(currentPresentation.thumbnailsPlaylistUrl, {
     imageUrl: currentPresentation.thumbnailImageUrl,
     interval: currentPresentation.thumbnailInterval,
     cols: currentPresentation.thumbnailCols,
@@ -4231,6 +4283,8 @@ playerManager.addEventListener(cast.framework.events.EventType.ERROR, event => {
 });
 
 playerManager.addEventListener(cast.framework.events.EventType.PLAYER_LOAD_COMPLETE, () => {
+  if (startSample && startSample.ready == null) startSample.ready = performance.now();
+  probeStartupFrame();
   observeReceiverVideo(receiverVideo());
   applyReceiverPictureMode();
   applyRequestedPlaybackRate();
@@ -4364,6 +4418,8 @@ function handlePlaybackPause() {
 }
 
 function handlePlaybackPlaying() {
+  if (startSample) startSample.playing = true;
+  probeStartupFrame();
   if (currentPresentation && receiverVideo() !== observedVideo) {
     observeReceiverVideo(receiverVideo());
     applyReceiverPictureMode();
@@ -4373,7 +4429,7 @@ function handlePlaybackPlaying() {
   playbackPaused = false;
   playbackStopped = false;
   playbackEnded = false;
-  hideIdle();
+  hideIdle({immediate: true});
   if (presentationTerminalGuardUntil > 0) {
     presentationTerminalGuardUntil = Math.min(
         presentationTerminalGuardUntil,
@@ -4416,7 +4472,10 @@ playerManager.addEventListener(
 
 if (cast.framework.events.EventType.TIME_UPDATE) {
   playerManager.addEventListener(cast.framework.events.EventType.TIME_UPDATE, () => {
-    if (currentPresentation && confirmedAudioId() !== lastReportedAudioId) sendTrackCatalog();
+    if (currentPresentation && performance.now() >= nextAudioPoll) {
+      nextAudioPoll = performance.now() + 2000;
+      if (confirmedAudioId() !== lastReportedAudioId) sendTrackCatalog();
+    }
     if (pendingSeek !== null) {
       const actualPosition = playerManager.getCurrentTimeSec();
       if (Number.isFinite(actualPosition) && Math.abs(actualPosition - pendingSeek) < 2.5) {
