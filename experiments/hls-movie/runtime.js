@@ -78,7 +78,7 @@
   let startupTimer, stage, startupHint;
   let qualityLimit = 'Auto', measuredSize = '', ladderInfo = '';
   function drawBadge() {
-    if (badge) badge.textContent = 'hls.js 1.6.13 · all streams test 41' +
+    if (badge) badge.textContent = 'hls.js 1.6.13 · all streams test 42' +
       (stage ? ' · ' + stage : '') + (measuredSize ? ' · ' + qualityLimit + ' → ' + measuredSize : '') +
       (ladderInfo ? ' · ' + ladderInfo : '');
   }
@@ -475,6 +475,12 @@
       if (!hls || loading || data.contentKey !== presentation.contentKey ||
           data.loadId !== presentation.loadId || !hls.levels?.length) return false;
       const levels = hls.levels;
+      // Some TV decoders stall on an in-place HD/UHD transition. Use the
+      // sender's normal replacement LOAD for UHD TV, including leaving Auto
+      // when the decoded or currently selected rendition is already UHD.
+      if ((presentation.isLive || presentation.isRecording) &&
+          [height, presentation.maxHeight, video.videoHeight, levels[hls.currentLevel]?.height]
+            .some(value => value >= 2160)) return false;
       const index = levels.findIndex(level => level.height === height);
       // Auto must not stay trapped in a manifest limited by a previous LOAD.
       if (height === -1 ? !presentation.qualityOptions.every(option =>
@@ -504,7 +510,7 @@
       const bus = transport.getCastMessageBus(ns, sdk.CastMessageBus.MessageType.JSON);
       buses.set(ns, bus); bus.onMessage = event => {
         if (event.data?.type === 'movie-test-trace-read') {
-          bus.send(event.senderId, {type:'movie-test-trace', build:41, trace:trace.slice()});
+          bus.send(event.senderId, {type:'movie-test-trace', build:42, trace:trace.slice()});
         } else fn(event);
       };
     },

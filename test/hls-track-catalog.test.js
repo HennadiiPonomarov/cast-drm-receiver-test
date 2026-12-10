@@ -54,6 +54,7 @@ function harness() {
     return request;
   });
   return {
+    quality(height, presentation) { return mgr.trySwitchQuality(height, presentation); },
     fire(name, state) { Object.assign(video, state); events[name]?.forEach(fn => fn()); },
     listen(name, fn) { mgr.addEventListener(name, fn); },
     load(data) {
@@ -68,6 +69,24 @@ function harness() {
   };
 }
 const t = (name,lang,extra = {}) => ({name,lang,...extra});
+
+test('TV UHD transitions require a replacement LOAD in both directions; HD stays seamless', () => {
+  const h = harness();
+  for (const kind of ['isLive','isRecording']) {
+    const p = {contentKey:'channel:1118',loadId:3,[kind]:true,maxHeight:-1,
+      qualityOptions:[720,1080,2160].map(maxHeight => ({maxHeight}))};
+    const engine = h.load(p);
+    engine.levels = [720,1080,2160].map(height => ({height}));
+    Object.defineProperty(engine,'nextLevel',{set(index){this.manualLevel=index;}});
+    h.ready();
+    engine.currentLevel = 1;
+    assert.equal(h.quality(2160,p), false);
+    assert.equal(h.quality(720,p), true);
+    engine.currentLevel = 2;
+    assert.equal(h.quality(1080,p), false);
+    assert.equal(h.quality(-1,{...p,maxHeight:2160}), false);
+  }
+});
 
 test('switching live channels ignores queued media events before the replacement has data', () => {
   const h = harness(), states = [];
