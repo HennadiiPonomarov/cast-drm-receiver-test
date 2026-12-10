@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8">
     <meta name="sweet-receiver-version" content="0.0.8">
-    <meta name="sweet-receiver-build" content="26">
+    <meta name="sweet-receiver-build" content="27">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>SWEET Cast Lab Receiver</title>
     <script src="https://www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js"></script>
@@ -495,11 +495,12 @@
       #receiver-pause-artwork {
         position: absolute;
         top: 4.5vh;
+        top: max(4.5vh, calc(1.2vh + 30px));
         left: 5vw;
-        width: 76px;
+        width: 72px;
         height: 108px;
         border-radius: 4px;
-        object-fit: cover;
+        object-fit: contain;
         filter: drop-shadow(0 5px 18px rgba(0, 0, 0, 0.48));
       }
 
@@ -1257,7 +1258,7 @@
 
     </style>
     <script defer src="receiver-core.js?v=0.0.8"></script>
-    <script defer src="receiver.js?v=focus26"></script>
+    <script defer src="receiver.js?v=poster27"></script>
   </head>
   <body>
     <span id="receiver-version" hidden></span>
