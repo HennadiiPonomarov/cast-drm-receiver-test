@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8">
     <meta name="sweet-receiver-version" content="0.0.8">
-    <meta name="sweet-receiver-build" content="31">
+    <meta name="sweet-receiver-build" content="32">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>SWEET Cast Lab Receiver</title>
     <script src="https://www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js"></script>
@@ -351,6 +351,10 @@
         overflow-wrap: break-word;
       }
 
+      #receiver-native-header[data-layout='channel'] #receiver-native-header-subtitle {
+        margin-top: 1px;
+      }
+
       @media (max-width: 900px) {
         #receiver-native-header-content {
           top: 28px;
@@ -562,7 +566,7 @@
 
       #receiver-channel-name {
         color: #f7fafb;
-        font: 650 26px/1.2 'Inter', Arial, sans-serif;
+        font: 650 26px/1.15 'Inter', Arial, sans-serif;
         white-space: normal;
         overflow-wrap: break-word;
       }
@@ -571,7 +575,7 @@
         display: grid;
         grid-template-columns: minmax(0, 1fr);
         gap: 6px;
-        margin-top: 4px;
+        margin-top: 1px;
       }
 
       .receiver-channel-epg-row {
@@ -589,7 +593,7 @@
       .receiver-channel-epg-row.recording-title {
         display: block;
         color: rgba(247, 250, 251, 0.68);
-        font: 500 16px/1.35 'Inter', Arial, sans-serif;
+        font: 500 16px/1.25 'Inter', Arial, sans-serif;
         text-align: left;
       }
 
