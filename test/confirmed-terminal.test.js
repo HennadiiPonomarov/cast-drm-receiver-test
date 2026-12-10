@@ -6,6 +6,21 @@ const vm = require('node:vm');
 const source = fs.readFileSync(require.resolve('../receiver.js'), 'utf8');
 const runtime = fs.readFileSync(require.resolve('../experiments/hls-movie/runtime.js'), 'utf8');
 
+test('completion shows the finished episode and clears its label for the following movie', () => {
+  const noop = () => {};
+  const c = {currentPresentation:{isSeries:true,title:'Destination X',subtitle:'1 сезон, 3 епізод'},
+    endTitleElement:{},endMetaElement:{},endEpisodeElement:{},endArtworkElement:null,endElement:{},
+    resetPresentationLayers:noop,hideLoader:noop,hideTransition:noop,hideIdle:noop,setLayerVisible:noop,translate:k=>k};
+  vm.runInNewContext(source.slice(source.indexOf('function showEnd()'),source.indexOf('function parseVttTime(')), c);
+  c.showEnd();
+  assert.equal(c.endTitleElement.textContent,'Destination X');
+  assert.deepEqual(c.endEpisodeElement,{textContent:'1 сезон, 3 епізод',hidden:false});
+  assert.equal(c.endMetaElement.textContent,'finished');
+  c.currentPresentation = {isMovie:true,title:'Movie'};
+  c.showEnd();
+  assert.deepEqual(c.endEpisodeElement,{textContent:'',hidden:true});
+});
+
 test('only a verified end of the current HLS load bypasses the stale-event guard', () => {
   const finished = [], video = {ended:false, currentTime:101, addEventListener(_, fn) { this.end = fn; }};
   const c = {video, engine:{}, loading:true, currentPresentation:{terminalStatus:{}},

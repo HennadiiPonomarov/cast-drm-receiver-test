@@ -89,6 +89,7 @@ const errorCodeElement = document.getElementById('receiver-error-code');
 const endElement = document.getElementById('receiver-end');
 const endArtworkElement = document.getElementById('receiver-end-artwork');
 const endTitleElement = document.getElementById('receiver-end-title');
+const endEpisodeElement = document.getElementById('receiver-end-episode');
 const endMetaElement = document.getElementById('receiver-end-meta');
 let idleTimer = null;
 let idleRevealFrame = null;
@@ -2931,6 +2932,11 @@ function showEnd() {
   if (endTitleElement) {
     endTitleElement.textContent = (currentPresentation?.isRecording && currentPresentation.programmeTitle)
       || currentPresentation?.title || '';
+  }
+  if (endEpisodeElement) {
+    const episode = currentPresentation?.isSeries ? String(currentPresentation.subtitle || '').trim() : '';
+    endEpisodeElement.textContent = episode;
+    endEpisodeElement.hidden = !episode;
   }
   if (endMetaElement) {
     endMetaElement.textContent = translate('finished');
