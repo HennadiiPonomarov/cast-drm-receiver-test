@@ -2009,7 +2009,9 @@ function setControlIcon(label, name) {
   const img = label?.parentElement?.querySelector('img');
   if (!img) return;
   img.hidden = !name;
-  if (name && img.getAttribute('src') !== 'assets/player/' + name + '.svg') img.src = 'assets/player/' + name + '.svg';
+  if (!name) return;
+  const src = 'assets/player/' + name + '.svg?v=' + encodeURIComponent(receiverBuild || '');
+  if (img.getAttribute('src') !== src) img.src = src;
 }
 function updateControlLabels() {
   const mode = getReceiverPictureMode();
