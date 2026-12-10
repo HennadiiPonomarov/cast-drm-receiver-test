@@ -292,7 +292,8 @@
           : kind === 'recording' ? 'Discovery Channel HD'
             : 'National Geographic HD',
         subtitle: kind === 'series' ? 'Season 1, Episode 1' : '',
-        images: [{url: kind === 'live' || kind === 'recording' ? 'assets/harness-channel.svg' : artwork}],
+        images: [{url: kind === 'live' || kind === 'recording' ? 'assets/harness-channel.svg'
+          : kind === 'movie' ? 'assets/harness-movie.svg' : artwork}],
       },
     };
     const customData = {

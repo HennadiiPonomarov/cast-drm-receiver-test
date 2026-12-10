@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 152 216" role="img" aria-label="Тестовый постер фильма">
+  <defs><linearGradient id="bg" x2="1" y2="1" gradientUnits="objectBoundingBox"><stop stop-color="#213754"/><stop offset="1" stop-color="#101525"/></linearGradient></defs>
+  <rect width="152" height="216" rx="8" fill="url(#bg)"/>
+  <g transform="translate(30 55)">
+    <rect x="0" y="23" width="92" height="53" rx="7" fill="#35d8cb"/>
+    <g transform="rotate(-12 0 23)"><rect y="6" width="92" height="17" rx="3" fill="#e2fffa"/><path d="m16 6-10 17h11L27 6zm25 0L31 23h11L52 6zm25 0L56 23h11L77 6z" fill="#254353"/></g>
+    <path d="m40 36 22 13-22 13z" fill="#16293a"/>
+  </g>
+  <path d="M22 160h26" stroke="#35d8cb" stroke-width="4"/>
+  <text x="20" y="193" font-family="Arial,sans-serif" font-size="29" font-weight="700" fill="#f3fffd">КИНО</text>
+</svg>
