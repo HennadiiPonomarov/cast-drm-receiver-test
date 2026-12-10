@@ -4,7 +4,7 @@ const vm = require('node:vm');
 const fs = require('node:fs');
 const path = require('node:path');
 
-test('movie receiver handles Cast LOAD with Widevine, bookmark and clear replacement', () => {
+test('movie receiver handles Cast LOAD with Widevine, bookmark and clear replacement', async () => {
   const events = {};
   const video = {style: {}, play:async () => {}, addEventListener(k,fn) {events[k]=fn;}};
   const host = {attachShadow: () => ({append() {}})};
@@ -136,4 +136,13 @@ test('movie receiver handles Cast LOAD with Widevine, bookmark and clear replace
   load({contentKey:'other-film',maxHeight:-1});
   assert.equal(player.config.testBandwidth,true);
   assert.equal(player.config.abrEwmaDefaultEstimate,undefined);
+  Hls.DefaultConfig = {loader:class {
+    load(ctx, config, callbacks) { return callbacks.onSuccess({data:ctx.fixture}); }
+  }};
+  load({contentKey:'film',maxHeight:-1});
+  const playlist = new player.config.pLoader();
+  playlist.load({type:'manifest', fixture:'#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=400000,RESOLUTION=427x240\na.m3u8\n#EXT-X-STREAM-INF:RESOLUTION=1280x720,BANDWIDTH=2000000\nb.m3u8'}, {}, {onSuccess() {}});
+  player.levels = [{height:240}];
+  player.handlers.manifest();
+  assert.match(host.textContent,/SRC:240\/720 HLS:240$/);
 });

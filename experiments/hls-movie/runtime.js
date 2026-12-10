@@ -28,10 +28,11 @@
     trace.push({t: Date.now(), label});
   }
   let startupTimer, stage, startupHint;
-  let qualityLimit = 'Auto', measuredSize = '';
+  let qualityLimit = 'Auto', measuredSize = '', ladderInfo = '';
   function drawBadge() {
-    if (badge) badge.textContent = 'hls.js 1.6.13 · all streams test 27' +
-      (stage ? ' · ' + stage : '') + (measuredSize ? ' · ' + qualityLimit + ' → ' + measuredSize : '');
+    if (badge) badge.textContent = 'hls.js 1.6.13 · all streams test 28' +
+      (stage ? ' · ' + stage : '') + (measuredSize ? ' · ' + qualityLimit + ' → ' + measuredSize : '') +
+      (ladderInfo ? ' · ' + ladderInfo : '');
   }
   function measureVideo() {
     if (!current || !engine || loading) return;
@@ -79,7 +80,7 @@
     startupHint = '';
     const previous = engine;
     engine = null; current = null; loading = false;
-    measuredSize = ''; qualityLimit = 'Auto';
+    measuredSize = ''; qualityLimit = 'Auto'; ladderInfo = '';
     drawBadge();
     reportedDuration = 0;
     previous?.destroy();
@@ -164,12 +165,25 @@
         }
         return frame?.imageUrl ? frame : null;
       };
+      let rawLadder = '?';
+      const summarize = heights => [...new Set(heights)].slice(0,12).join('/') || '?';
+      const reportLadder = () => {
+        ladderInfo = 'SRC:' + rawLadder + ' HLS:' + summarize(hls.levels.map(l => l.height || '?'));
+        record('QUALITY:' + qualityLimit + ' ' + ladderInfo);
+        drawBadge();
+      };
       const probe = Loader ? {pLoader: class extends Loader {
         load(ctx, config, callbacks) {
           super.load(ctx, config, {...callbacks, onSuccess: async (...args) => {
             try {
               const kind = ['manifest','level','audioTrack','subtitleTrack'].includes(ctx.type) ? ctx.type : 'playlist';
               if (typeof args[0]?.data === 'string') {
+                if (kind === 'manifest') {
+                  const rows = args[0].data.match(/^#EXT-X-STREAM-INF:[^\r\n]*/gm) || [];
+                  rawLadder = rows.length ? summarize(rows.map(row =>
+                    row.match(/(?:[:,])RESOLUTION=\d+x(\d+)(?:,|$)/i)?.[1] || '?')) :
+                    /^#EXT(?:INF:|-X-TARGETDURATION:)/m.test(args[0].data) ? 'media' : '?';
+                }
                 if (recording && kind === 'manifest') imagesUrl = SweetReceiverCore.imageTrackUrl(args[0].data, args[0].url || ctx.url);
                 const facts = moviePlaylistFacts(args[0].data);
                 record(kind + ':' + facts);
@@ -204,6 +218,7 @@
       });
       hls.on(Hls.Events.LEVEL_SWITCHED, (_, {level}) => {
         if (engine !== hls) return;
+        reportLadder();
         record('QUALITY:' + level + ':' + (hls.levels[level]?.height || 0) + 'p/' +
           hls.levels.length + ':' + Math.round((hls.bandwidthEstimate || 0) / 1000) + 'kbps');
       });
@@ -254,6 +269,7 @@
       });
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
         if (engine !== hls) return;
+        reportLadder();
         mark('MEDIA');
         if (data.maxHeight > 0) {
           const variants = hls.levels.map((level, index) => ({height:level.height, index}))
@@ -336,7 +352,7 @@
       const bus = transport.getCastMessageBus(ns, sdk.CastMessageBus.MessageType.JSON);
       buses.set(ns, bus); bus.onMessage = event => {
         if (event.data?.type === 'movie-test-trace-read') {
-          bus.send(event.senderId, {type:'movie-test-trace', build:27, trace:trace.slice()});
+          bus.send(event.senderId, {type:'movie-test-trace', build:28, trace:trace.slice()});
         } else fn(event);
       };
     },
