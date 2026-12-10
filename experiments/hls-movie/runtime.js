@@ -57,15 +57,14 @@
       if (!data.licenseUrl && (data.protectionSystem === 'WIDEVINE' || data.drm?.type === 'DRM_WIDEVINE')) {
         return fail('WIDEVINE_LICENSE_MISSING');
       }
-      let licenseXhr, licenseStarted = false;
+      const byTrack = new WeakMap();
+      let sawLicense = false, firstDrmError;
       const drm = data.licenseUrl ? {
-        licenseXhrSetup(xhr) {
-          licenseXhr = xhr;
-          licenseStarted = false;
-          xhr.addEventListener('loadstart', () => { if (licenseXhr === xhr) licenseStarted = true; });
+        licenseXhrSetup(xhr, _url, context) {
+          sawLicense = true;
+          if (context?.decryptdata) byTrack.set(context.decryptdata, {xhr, session:context.mediaKeysSession});
         },
         emeEnabled: true,
-        requireKeySystemAccessOnStart: true,
         drmSystems: {'com.widevine.alpha': {
           licenseUrl: data.licenseUrl,
           ...(data.certificateUrl ? {serverCertificateUrl: data.certificateUrl} : {}),
@@ -74,7 +73,11 @@
       const hls = new Hls({...drm, startPosition: !data.isLive && request.currentTime > 0 ? request.currentTime : -1});
       engine = hls;
       hls.on(Hls.Events.ERROR, (_, e) => {
-        if (engine !== hls || !e.fatal) return;
+        if (engine !== hls) return;
+        if (!e.fatal) {
+          if (!firstDrmError && e.type === 'keySystemError') firstDrmError = e.details;
+          return;
+        }
         // Only expose standard exception names, never URLs, headers or license payloads.
         const cause = e.error?.name;
         const named = ['NotSupportedError', 'InvalidStateError', 'QuotaExceededError',
@@ -86,10 +89,12 @@
             : /schm.*missing/.test(message) ? 'INIT_BOX'
             : /Unable to find format for key-system/.test(message) ? 'KEY_FORMAT'
             : named ? cause : '';
-          const stage = !data.licenseUrl ? 'NO_LICENSE_URL' : !licenseXhr ? 'BEFORE_LICENSE'
-            : licenseXhr.status ? 'HTTP_' + licenseXhr.status
-            : licenseStarted ? 'NO_HTTP_STATUS' : 'LICENSE_SETUP';
-          code += ' / ' + [reason, stage].filter(Boolean).join(' / ');
+          const entry = byTrack.get(e.decryptdata || e.frag?.decryptdata);
+          const stage = !data.licenseUrl ? 'NO_LICENSE_URL' : !sawLicense ? 'BEFORE_LICENSE'
+            : !entry ? 'UNMATCHED_SESSION' : entry.xhr.status ? 'HTTP_' + entry.xhr.status : 'NO_HTTP_STATUS';
+          let usable = false;
+          entry?.session?.keyStatuses?.forEach?.(status => { if (status === 'usable') usable = true; });
+          code += ' / ' + [reason, stage, usable && 'USABLE', firstDrmError].filter(Boolean).join(' / ');
         }
         fail(code);
       });

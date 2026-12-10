@@ -39,9 +39,14 @@ test('movie receiver handles Cast LOAD with Widevine, bookmark and clear replace
   player.handlers.error(null, error);
   assert.equal(failure, 'keySystemNoKeys / KID_NOT_IN_PLAYLIST / BEFORE_LICENSE');
   load({licenseUrl:'https://example.test/license'});
-  player.config.licenseXhrSetup({status:403, addEventListener() {}});
-  player.handlers.error(null, {...error, error:{name:'OperationError'}});
+  const decryptdata = {};
+  player.config.licenseXhrSetup({status:403}, '', {decryptdata});
+  player.handlers.error(null, {...error, decryptdata, error:{name:'OperationError'}});
   assert.equal(failure, 'keySystemNoKeys / OperationError / HTTP_403');
+  load({licenseUrl:'https://example.test/license'});
+  player.config.licenseXhrSetup({status:200}, '', {decryptdata});
+  player.handlers.error(null, {...error, decryptdata:{}, error:{}});
+  assert.equal(failure, 'keySystemNoKeys / UNMATCHED_SESSION');
   load({});
   assert.equal(protectedPlayer.destroyed, true);
   assert.equal(player.config.emeEnabled, undefined);
