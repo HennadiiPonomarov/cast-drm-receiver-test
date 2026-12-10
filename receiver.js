@@ -1992,6 +1992,7 @@ function schedulePauseProgressUpdate() {
 }
 
 const rateIcons = {0.25:'ic_speed_0_25', 0.5:'ic_speed_0_5', 0.75:'ic_speed_0_75', 1:'ic_speed', 1.25:'ic_speed_1_25', 1.5:'ic_speed_1_5', 1.75:'ic_speed_1_75', 2:'ic_speed_2'};
+const receiverBuild = document.querySelector('meta[name="sweet-receiver-build"]')?.content;
 function setControlIcon(label, name) {
   const img = label?.parentElement?.querySelector('img');
   if (!img) return;
