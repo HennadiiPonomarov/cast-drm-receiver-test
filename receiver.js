@@ -1555,6 +1555,8 @@ function presentationFor(media, customData = {}) {
       || 0,
     qualityOptions,
     maxHeight,
+    initialAudioName: typeof customData.selectedAudioName === 'string' ? customData.selectedAudioName.trim() : '',
+    appliedAudioId: -1,
     selectedAudioId: customData.selectedAudioId !== null
       && customData.selectedAudioId !== undefined
       && Number.isFinite(Number(customData.selectedAudioId))
@@ -2350,11 +2352,12 @@ function confirmedAudioId() {
 function optionItems(section = menuSection) {
   if (section === 'audio') {
     const activeId = confirmedAudioId();
+    const markedId = activeId >= 0 ? activeId : currentPresentation?.appliedAudioId;
     return audioTrackCatalog.map(track => ({
       id: track.trackId,
       kind: 'audio-track',
       label: track.name || track.language || String(track.trackId),
-      selected: sameTrackId(track.trackId, activeId),
+      selected: markedId >= 0 && sameTrackId(track.trackId, markedId),
     }));
   }
   if (section === 'subtitles') {
@@ -2518,6 +2521,12 @@ function renderOptions() {
       label.className = 'receiver-option-label';
       label.textContent = item.label;
       row.append(label);
+      if (item.kind === 'audio-track' && item.selected) {
+        const check = document.createElement('span');
+        check.className = 'receiver-audio-check';
+        check.textContent = '✓';
+        row.append(check);
+      }
       if (item.kind === 'subtitle-styling' && optionsFooterElement) {
         optionsFooterElement.appendChild(row);
         optionsFooterElement.classList.add('visible');
@@ -2729,6 +2738,8 @@ function applySelectedOption() {
     playerManager.getAudioTracksManager().setActiveById(item.id);
     if (currentPresentation) {
       currentPresentation.selectedAudioId = Number(item.id);
+      currentPresentation.initialAudioName = '';
+      currentPresentation.appliedAudioId = Number(item.id);
     }
     setTimeout(() => {
       if (generation !== controlsGeneration) return;
@@ -3417,7 +3428,18 @@ function restoreRequestedTrackSelection() {
     const audioManager = playerManager.getAudioTracksManager();
     const textManager = playerManager.getTextTracksManager();
     let ready = true;
-    const requestedAudioId = Number(currentPresentation.selectedAudioId);
+    let requestedAudioId = Number(currentPresentation.selectedAudioId);
+    if (currentPresentation.initialAudioName) {
+      const name = currentPresentation.initialAudioName.toLowerCase();
+      const matches = audioManager.getTracks().filter(track => track.name?.trim().toLowerCase() === name);
+      if (matches.length === 1) {
+        requestedAudioId = receiverCore.trackIdOrNone(matches[0].trackId);
+      } else if (!matches.some(track => sameTrackId(track.trackId, requestedAudioId))) {
+        // Web and CAF IDs are not necessarily in the same namespace.
+        requestedAudioId = -1;
+        ready = false;
+      }
+    }
     const requestedSubtitleId = Number(currentPresentation.selectedSubtitleId);
 
     if (Number.isFinite(requestedAudioId) && requestedAudioId >= 0) {
@@ -3425,6 +3447,9 @@ function restoreRequestedTrackSelection() {
         if (confirmedAudioId() !== requestedAudioId) {
           audioManager.setActiveById(requestedAudioId);
         }
+        currentPresentation.appliedAudioId = requestedAudioId;
+        currentPresentation.selectedAudioId = requestedAudioId;
+        currentPresentation.initialAudioName = '';
       } else {
         ready = false;
       }
@@ -3489,6 +3514,8 @@ function applyTrackSelection(message) {
       playerManager.getAudioTracksManager().setActiveById(audioId);
       if (currentPresentation) {
         currentPresentation.selectedAudioId = audioId;
+        currentPresentation.appliedAudioId = audioId;
+        currentPresentation.initialAudioName = '';
       }
     }
   }
