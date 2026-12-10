@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8">
     <meta name="sweet-receiver-version" content="0.0.8">
-    <meta name="sweet-receiver-build" content="25">
+    <meta name="sweet-receiver-build" content="26">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>SWEET Cast Lab Receiver</title>
     <script src="https://www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js"></script>
@@ -1001,15 +1001,14 @@
         white-space: nowrap;
       }
 
-      .receiver-option-row.active {
-        color: #20c5c9;
-      }
-      .receiver-option-row.active[data-kind="audio-track"] { color: #20c5c9; }
-
       .receiver-option-row.focused {
         border-color: #20c5c9;
         background: rgba(32, 197, 201, 0.14);
         color: #f7fafb;
+      }
+
+      .receiver-option-row.active {
+        color: #20c5c9;
       }
 
       .receiver-option-row.group {
@@ -1258,7 +1257,7 @@
 
     </style>
     <script defer src="receiver-core.js?v=0.0.8"></script>
-    <script defer src="receiver.js?v=resume25"></script>
+    <script defer src="receiver.js?v=focus26"></script>
   </head>
   <body>
     <span id="receiver-version" hidden></span>
