@@ -16,7 +16,7 @@
 
   const loadScript = src => new Promise((resolve, reject) => {
     const script = document.createElement('script');
-    script.src = src + '?v=art28';
+    script.src = src + '?v=33';
     script.onload = resolve;
     script.onerror = reject;
     document.head.append(script);

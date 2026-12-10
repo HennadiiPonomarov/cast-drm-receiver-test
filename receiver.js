@@ -26,49 +26,7 @@ const loaderElement = document.getElementById('receiver-loader');
 const loaderLabelElement = document.getElementById('receiver-loader-label');
 const idleElement = document.getElementById('receiver-idle');
 const playerElement = document.getElementById('receiver-player');
-const versionBadge = document.getElementById('receiver-version');
-const receiverVersion = document.querySelector('meta[name="sweet-receiver-version"]')?.content;
-const receiverBuild = document.querySelector('meta[name="sweet-receiver-build"]')?.content;
-if (versionBadge && receiverVersion) {
-  versionBadge.textContent = 'v' + receiverVersion + (receiverBuild ? ' · r' + receiverBuild : '');
-  versionBadge.hidden = false;
-}
 let requestedPlaybackRate = 1;
-const buildLabel = versionBadge?.textContent || '';
-let startSample = null;
-let firstReceiverLoad = true;
-let cancelFrameProbe = null;
-function resetStartSample() {
-  cancelFrameProbe?.();
-  cancelFrameProbe = null;
-  startSample = null;
-  if (versionBadge) versionBadge.textContent = buildLabel;
-}
-function finishStartSample(sample, label) {
-  if (!sample || startSample !== sample || sample.done || sample.ready == null) return;
-  sample.done = true;
-  const end = performance.now();
-  const seconds = ms => (ms / 1000).toFixed(1) + 's';
-  const parts = [buildLabel];
-  if (sample.first) parts.push('boot ' + seconds(sample.load));
-  parts.push('load ' + seconds(sample.ready - sample.load), label + ' ' + seconds(end - sample.ready));
-  if (versionBadge) versionBadge.textContent = parts.join(' · ');
-}
-function probeStartupFrame() {
-  const sample = startSample;
-  const video = receiverVideo();
-  if (!sample || sample.done || sample.ready == null || cancelFrameProbe) return;
-  if (typeof video?.requestVideoFrameCallback === 'function') {
-    const handle = video.requestVideoFrameCallback(() => {
-      if (startSample !== sample) return;
-      cancelFrameProbe = null;
-      finishStartSample(sample, 'frame');
-    });
-    cancelFrameProbe = () => video.cancelVideoFrameCallback?.(handle);
-  } else if (sample.playing) {
-    finishStartSample(sample, 'playing');
-  }
-}
 const RECEIVER_PLAYBACK_RATES = Object.freeze([0.25, 0.5, 0.75, 1, 1.25, 1.5, 2]);
 const RECEIVER_PICTURE_MODES = Object.freeze(['fit', 'fill', 'fixed-width', 'fixed-height']);
 let receiverPictureMode = 'fit';
@@ -3252,7 +3210,6 @@ function showIdle() {
 }
 
 function enterStoppedState() {
-  resetStartSample();
   pendingThumbnailPlaylist = '';
   ++thumbnailRequestId;
   playbackStopped = true;
@@ -4063,9 +4020,6 @@ window.addEventListener('resize', () => {
 // Clear streams relayed by the sender are MPEG-TS; SWEET Widevine HLS uses
 // CMAF/fMP4 SAMPLE-AES segments.
 playerManager.setMessageInterceptor(cast.framework.messages.MessageType.LOAD, loadRequest => {
-  resetStartSample();
-  startSample = {load: performance.now(), first: firstReceiverLoad, ready: null, playing: false, done: false};
-  firstReceiverLoad = false;
   nextAudioPoll = 0;
   const media = loadRequest.media;
   const customData = sweetPlaybackData(
@@ -4305,8 +4259,6 @@ playerManager.addEventListener(cast.framework.events.EventType.ERROR, event => {
 });
 
 playerManager.addEventListener(cast.framework.events.EventType.PLAYER_LOAD_COMPLETE, () => {
-  if (startSample && startSample.ready == null) startSample.ready = performance.now();
-  probeStartupFrame();
   observeReceiverVideo(receiverVideo());
   applyReceiverPictureMode();
   applyRequestedPlaybackRate();
@@ -4440,8 +4392,6 @@ function handlePlaybackPause() {
 }
 
 function handlePlaybackPlaying() {
-  if (startSample) startSample.playing = true;
-  probeStartupFrame();
   if (currentPresentation && receiverVideo() !== observedVideo) {
     observeReceiverVideo(receiverVideo());
     applyReceiverPictureMode();
