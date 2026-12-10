@@ -601,7 +601,20 @@ function ensureSubtitleOverrideStyle(root) {
   }
   const foregroundColor = subtitleCssColor(subtitleForegroundColor);
   const backgroundColor = subtitleCssColor(subtitleBackgroundColor);
-  style.textContent = [
+  const nativeVideo = root === playerElement?.shadowRoot && root.querySelector('video');
+  let nativeRules = '';
+  if (nativeVideo) {
+    const height = document.documentElement.clientHeight;
+    const panel = subtitlesLifted && controlsAreVisible()
+      ? document.getElementById('receiver-pause-content')?.getBoundingClientRect() : null;
+    const inset = panel?.height ? Math.max(0, height - panel.top + height * 0.015) : 0;
+    nativeRules = `video::cue {color:${foregroundColor} !important; background-color:${backgroundColor} !important;
+      text-shadow:${subtitleTextShadow()} !important; font-size:${subtitleFontSize().toFixed(2)}vh !important;
+      font-family:Inter,Arial,sans-serif !important;}
+      video::-webkit-media-text-track-container {transform:translateY(-${Math.round(inset)}px) !important;}`;
+  }
+  const css = [
+    nativeRules,
     '.shaka-text-container {',
     '  background: transparent !important;',
     '  background-color: transparent !important;',
@@ -620,6 +633,7 @@ function ensureSubtitleOverrideStyle(root) {
     '  font-family: Inter, Arial, sans-serif !important;',
     '}',
   ].join('\n');
+  if (style.textContent !== css) style.textContent = css;
 }
 
 function styleSubtitleTextElement(element) {
@@ -1821,9 +1835,26 @@ function receiverSeekWindow() {
     currentPresentation?.isRecording ? receiverVideo()?.seekable : null, playerManager.getCurrentTimeSec());
 }
 
+// Hold only the displayed timeline while hls.js replaces a track/buffer.
+// Seeking and Cast status still use the real media clock.
+let trackSwitchTimeline = null;
+function rememberTrackTimeline() {
+  const range = receiverSeekWindow(), position = playerManager.getCurrentTimeSec();
+  if (range && Number.isFinite(position) && currentPresentation && !currentPresentation.isLive) {
+    if (position === 0 && heldTrackTimeline()?.position > 1) return;
+    trackSwitchTimeline = {range, position, content:currentPresentation.contentKey,
+      generation:controlsGeneration, until:performance.now() + 8000};
+  }
+}
+function heldTrackTimeline() {
+  return trackSwitchTimeline && trackSwitchTimeline.content === currentPresentation?.contentKey
+    && trackSwitchTimeline.generation === controlsGeneration && performance.now() < trackSwitchTimeline.until
+    ? trackSwitchTimeline : null;
+}
+
 function updateControlAvailability() {
   const isLive = Boolean(currentPresentation?.isLive);
-  const seekable = Boolean(receiverSeekWindow());
+  const seekable = Boolean(receiverSeekWindow() || heldTrackTimeline()?.range);
   const availability = {
     rewind: seekable,
     play: true,
@@ -1919,12 +1950,17 @@ function scheduleControlsHide(delay = 2800) {
 }
 
 function updatePauseProgress(positionOverride = null, range = receiverSeekWindow()) {
+  const held = heldTrackTimeline();
+  const clock = playerManager.getCurrentTimeSec();
+  const hold = held && (!range || !Number.isFinite(clock) ||
+    (clock === 0 && held.position > 1 && !receiverVideo()?.seeking));
+  if (hold) range = held.range;
   const isLive = Boolean(currentPresentation?.isLive);
   const hasPositionOverride = positionOverride !== null
     && Number.isFinite(Number(positionOverride));
   const actualPosition = hasPositionOverride
     ? Number(positionOverride)
-    : playerManager.getCurrentTimeSec();
+    : hold ? held.position : clock;
   const isScrubbing = positionOverride !== null
     || pendingSeek !== null
     || previewSeekPosition !== null;
@@ -2680,6 +2716,7 @@ function applySelectedOption() {
   let returnControl = '';
   const generation = controlsGeneration;
   if (item.kind === 'audio-track') {
+    rememberTrackTimeline();
     playerManager.getAudioTracksManager().setActiveById(item.id);
     if (currentPresentation) {
       currentPresentation.selectedAudioId = Number(item.id);
@@ -2695,6 +2732,7 @@ function applySelectedOption() {
     }, 0);
     returnControl = 'audio';
   } else if (item.kind === 'subtitle-track') {
+    rememberTrackTimeline();
     const subtitleId = item.id < 0 ? -1 : Number(item.id);
     if (currentPresentation) {
       currentPresentation.selectedSubtitleId = subtitleId;
@@ -3475,6 +3513,7 @@ function scheduleTrackSelectionRestore() {
 }
 
 function applyTrackSelection(message) {
+  rememberTrackTimeline();
   if (hasOwn(message, 'audioId')) {
     const audioId = receiverCore.trackIdOrNone(message.audioId);
     if (audioId >= 0) {
