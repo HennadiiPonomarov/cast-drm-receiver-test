@@ -842,6 +842,11 @@
       .receiver-control.focused .setting-glyph { stroke: #08181b; }
       .receiver-control.focused #receiver-speed-value { color: #08181b; }
 
+      .receiver-control img.setting-icon { width:52%; height:52%; }
+      .receiver-control.focused img.setting-icon { filter:brightness(0); }
+      .receiver-control img.setting-icon[hidden] { display:none; }
+      #receiver-speed-value.icon-described { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+      #receiver-speed-value:not(.icon-described) { top:50%; transform:translate(-50%, -50%); }
       #receiver-setting-feedback {
         position: absolute;
         right: 5vw;
@@ -1261,7 +1266,7 @@
 
     </style>
     <script defer src="receiver-core.js?v=0.0.8"></script>
-    <script defer src="receiver.js?v=0.0.8"></script>
+    <script defer src="receiver.js?v=0.0.8-icons4"></script>
   </head>
   <body>
     <cast-media-player id="receiver-player"></cast-media-player>
@@ -1350,12 +1355,12 @@
               <span id="receiver-quality-label" class="receiver-control-caption"></span>
             </div>
             <div class="receiver-control option" data-control="picture" role="button" aria-labelledby="receiver-picture-label" hidden>
-              <svg class="setting-glyph" viewBox="0 0 32 32" aria-hidden="true"><path d="m11 7 5-5 5 5m4 4 5 5-5 5m-4 4-5 5-5-5m-4-4-5-5 5-5"/></svg>
+              <img class="setting-icon" src="assets/player/ic_resize_mode.svg" alt="">
               <span id="receiver-picture-label" class="receiver-control-caption"></span>
             </div>
             <div class="receiver-control option" data-control="speed" role="button" aria-labelledby="receiver-speed-label receiver-speed-value" hidden>
-              <svg class="setting-glyph" viewBox="0 0 32 18" aria-hidden="true"><path d="M3 16a13 13 0 0 1 26 0"/></svg>
-              <span id="receiver-speed-value">1×</span>
+              <img class="setting-icon" src="assets/player/ic_speed.svg" alt="">
+              <span id="receiver-speed-value" class="icon-described">1×</span>
               <span id="receiver-speed-label" class="receiver-control-caption"></span>
             </div>
           </div>

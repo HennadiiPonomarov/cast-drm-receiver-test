@@ -1990,16 +1990,19 @@ function schedulePauseProgressUpdate() {
   });
 }
 
-const picturePaths = {
-  fit:'m11 7 5-5 5 5m4 4 5 5-5 5m-4 4-5 5-5-5m-4-4-5-5 5-5',
-  fill:'M4 12V4h8m8 0h8v8m0 8v8h-8m-8 0H4v-8M4 4l8 8m16-8-8 8m8 16-8-8M4 28l8-8',
-  'fixed-width':'M3 6v20M29 6v20M7 16h18m-14-4-4 4 4 4m10-8 4 4-4 4',
-  'fixed-height':'M6 3h20M6 29h20M16 7v18m-4-14 4-4 4 4m-8 10 4 4 4-4'
-};
+const rateIcons = {1:'ic_speed', 1.25:'ic_speed_1_25', 1.5:'ic_speed_1_5', 1.75:'ic_speed_1_75', 2:'ic_speed_2'};
+function setControlIcon(label, name) {
+  const img = label?.parentElement?.querySelector('img');
+  if (!img) return;
+  img.hidden = !name;
+  if (name && img.getAttribute('src') !== 'assets/player/' + name + '.svg') img.src = 'assets/player/' + name + '.svg';
+}
 function updateControlLabels() {
-  const pictureIcon = pictureLabelElement?.parentElement?.querySelector('path');
-  const shape = picturePaths[getReceiverPictureMode()];
-  if (shape && pictureIcon?.getAttribute('d') !== shape) pictureIcon?.setAttribute('d',shape);
+  const mode = getReceiverPictureMode();
+  setControlIcon(pictureLabelElement, mode === 'fixed-width' ? 'ic_resize_mode_fixed_width' : mode === 'fixed-height' ? 'ic_resize_mode_fixed_height' : 'ic_resize_mode');
+  const rateIcon = rateIcons[getReceiverPlaybackRate()];
+  setControlIcon(speedLabelElement, rateIcon);
+  if (speedValueElement) speedValueElement.classList.toggle('icon-described', Boolean(rateIcon));
   if (pictureLabelElement) pictureLabelElement.textContent = translate('picture');
   if (speedLabelElement) speedLabelElement.textContent = translate('speed');
   if (speedValueElement) speedValueElement.textContent = formatReceiverSpeed(getReceiverPlaybackRate());
