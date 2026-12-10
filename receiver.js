@@ -12,7 +12,7 @@ const SEEK_PREVIEW_WIDTH = 208;
 const SEEK_PREVIEW_HEIGHT = 117;
 const LOADER_DELAY_MS = 2000;
 const IDLE_MIN_VISIBLE_MS = 1800;
-const SEEK_COMMIT_DELAY_MS = 220;
+const SEEK_COMMIT_DELAY_MS = 2500;
 const SEEK_SETTLE_TIMEOUT_MS = 3500;
 const PRESENTATION_START_TERMINAL_GUARD_MS = 4000;
 const PLAYING_TERMINAL_GUARD_MS = 1000;
@@ -110,6 +110,10 @@ let thumbnailRenderKey = '';
 let pendingThumbnailImage = null;
 let controlsTimer = null;
 let scrubHoldTimer = null;
+let scrubReleaseTimer = null;
+let senderSeekObserved = false;
+const scrubPause = receiverCore.createScrubPause(isPlaybackPaused,
+  () => playerManager.pause(), () => playerManager.play());
 let controlsGeneration = 0;
 let menuSection = 'audio';
 let menuSelection = 0;
@@ -3211,6 +3215,9 @@ function hideSeekPreview() {
 }
 
 function resetPresentationLayers(keepQualityBar = false) {
+  scrubPause.reset();
+  scrubReleaseTimer = clearTimer(scrubReleaseTimer);
+  senderSeekObserved = false;
   scrubHoldTimer = clearTimer(scrubHoldTimer);
   pendingSeek = null;
   previewSeekPosition = null;
@@ -3809,6 +3816,7 @@ function previewRemoteSeek(direction) {
   if (!range) {
     return;
   }
+  scrubPause.begin('remote');
   // The new gesture owns pendingSeek immediately, including its debounce
   // window. The previous request's settle timeout must not erase that target.
   seekSettleTimer = clearTimer(seekSettleTimer);
@@ -3835,6 +3843,7 @@ function previewRemoteSeek(direction) {
     if (latest && Number.isFinite(target)) {
       playerManager.seek(Math.max(latest.start, Math.min(latest.end, target)));
     }
+    scrubPause.finish('remote');
     scheduleControlsHide();
     seekSettleTimer = clearTimer(seekSettleTimer);
     seekSettleTimer = setTimeout(() => {
@@ -3850,6 +3859,7 @@ function previewRemoteSeek(direction) {
 }
 
 function togglePlayback() {
+  scrubPause.reset();
   if (isPlaybackPaused()) {
     playbackPaused = false;
     playerManager.play();
@@ -4626,6 +4636,11 @@ playerManager.addEventListener(cast.framework.events.EventType.REQUEST_SEEK, eve
   trackSwitchTimeline = null;
   const position = event.requestData?.currentTime;
   if (usesCustomControls() && Number.isFinite(position)) {
+    if (scrubHoldTimer !== null) senderSeekObserved = true;
+    if (scrubReleaseTimer !== null) {
+      scrubReleaseTimer = clearTimer(scrubReleaseTimer);
+      scrubPause.finish('pointer');
+    }
     showPause(true);
     showSeekPreview(position, true);
   }
@@ -4667,15 +4682,28 @@ context.addCustomMessageListener(TRACKS_CHANNEL, event => {
       const wasHeld = scrubHoldTimer !== null;
       scrubHoldTimer = clearTimer(scrubHoldTimer);
       if (message.held === true) {
+        if (!wasHeld) {
+          scrubReleaseTimer = clearTimer(scrubReleaseTimer);
+          senderSeekObserved = false;
+          scrubPause.begin('pointer');
+        }
         seekPreviewTimer = clearTimer(seekPreviewTimer);
         // Renewed even for a stationary pointer. Recover if the sender disappears.
         scrubHoldTimer = setTimeout(() => {
           scrubHoldTimer = null;
+          scrubPause.finish('pointer');
           hideSeekPreview();
           scheduleControlsHide();
         }, 12000);
         if (!wasHeld) showPause(false);
       } else if (wasHeld) {
+        if (message.expectSeek === true && !senderSeekObserved) {
+          // The media SEEK and the custom release can arrive in either order.
+          scrubReleaseTimer = setTimeout(() => {
+            scrubReleaseTimer = null;
+            scrubPause.finish('pointer');
+          }, 2000);
+        } else scrubPause.finish('pointer');
         // RELEASE and media SEEK travel separately. Don't paint the old clock
         // between them; REQUEST_SEEK will refresh the preview at the target.
         seekPreviewTimer = clearTimer(seekPreviewTimer);

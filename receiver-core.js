@@ -336,7 +336,29 @@
     return {cues: [], sprite: url.protocol === 'https:' ? {imageUrl: url.href, cols, rows, interval} : null};
   }
 
+  function createScrubPause(isPaused, pause, play) {
+    const owners = new Set();
+    let resume = false;
+    return {
+      begin(owner) {
+        if (!owners.size) {
+          resume = !isPaused();
+          if (resume) pause();
+        }
+        owners.add(owner);
+      },
+      finish(owner) {
+        if (!owners.delete(owner) || owners.size) return;
+        const shouldPlay = resume;
+        resume = false;
+        if (shouldPlay && isPaused()) play();
+      },
+      reset() { owners.clear(); resume = false; },
+    };
+  }
+
   return Object.freeze({
+    createScrubPause,
     parseThumbnailManifest,
     imageTrackUrl, imagePlaylist,
     playbackSeekWindow,
