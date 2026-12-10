@@ -15,6 +15,16 @@
   const emit = (type, event = {}) => (listeners.get(type) || []).forEach(fn => fn(event));
   const keys = words => Object.fromEntries(words.split(' ').map(key => [key, key]));
   let engine = null, loading = false, current = null, style = {};
+  const badge = document.querySelector('#receiver-build');
+  let startupTimer, stage, startupHint;
+  const mark = value => {
+    stage = value;
+    if (badge) badge.textContent = 'hls.js 1.6.13 · movie test 4' + (value ? ' · ' + value : '');
+  };
+  function finishStartup() {
+    clearTimeout(startupTimer);
+    startupTimer = null;
+  }
   const tracks = audio => (audio ? engine?.audioTracks : engine?.subtitleTracks)?.map((t, i) => ({
     trackId: i, name: t.name || '', language: t.lang || '',
   })) || [];
@@ -30,6 +40,8 @@
     getTextTracksStyle: () => style, setTextTrackStyle: next => { style = next; },
   };
   function clear() {
+    finishStartup();
+    startupHint = '';
     const previous = engine;
     engine = null; current = null; loading = false;
     previous?.destroy();
@@ -37,14 +49,20 @@
   function fail(code) {
     const pending = loading;
     clear();
-    if (pending) media.sendLoadError('LOAD_FAILED', {code});
-    else media.resetMediaElement('ERROR');
-    emit('ERROR', {reason:code});
+    mark('ERROR');
+    try {
+      if (pending) media.sendLoadError('LOAD_FAILED', {code});
+      else media.resetMediaElement('ERROR');
+    } finally { emit('ERROR', {reason:code}); }
   }
   media.onLoad = event => {
     clear();
     loading = true;
-    const request = intercept.get('LOAD')(event.data);
+    mark('LOAD');
+    let request;
+    try { request = intercept.get('LOAD')(event.data); }
+    catch (_) { return fail('CAST_LOAD_INIT_FAILED'); }
+    if (!request?.media) return fail('CAST_MEDIA_MISSING');
     current = request;
     const unpack = value => value?.sweetPlayback || value || {};
     const data = {...unpack(request.customData), ...unpack(request.media.customData)};
@@ -72,10 +90,15 @@
       } : {};
       const hls = new Hls({...drm, startPosition: !data.isLive && request.currentTime > 0 ? request.currentTime : -1});
       engine = hls;
+      emit('BUFFERING', {isBuffering:true});
+      startupTimer = setTimeout(() => {
+        if (engine === hls) fail('START_TIMEOUT / ' + stage + (startupHint ? ' / ' + startupHint : ''));
+      }, 45000);
       hls.on(Hls.Events.ERROR, (_, e) => {
         if (engine !== hls) return;
         if (!e.fatal) {
           if (!firstDrmError && e.type === 'keySystemError') firstDrmError = e.details;
+          startupHint = firstDrmError || e.details;
           return;
         }
         // Only expose standard exception names, never URLs, headers or license payloads.
@@ -98,9 +121,12 @@
         }
         fail(code);
       });
-      hls.on(Hls.Events.MEDIA_ATTACHED, () => { if (engine === hls) hls.loadSource(url); });
+      hls.on(Hls.Events.MEDIA_ATTACHED, () => {
+        if (engine === hls) { mark('MANIFEST'); hls.loadSource(url); }
+      });
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
         if (engine !== hls) return;
+        mark('MEDIA');
         if (data.maxHeight > 0) {
           let cap = -1;
           hls.levels.forEach((level, i) => { if (level.height <= data.maxHeight) cap = i; });
@@ -118,7 +144,12 @@
   video.addEventListener('loadedmetadata', () => {
     if (!engine || !loading) return;
     loading = false;
+    if (current?.autoplay === false) { finishStartup(); mark('PAUSED'); }
     emit('PLAYER_LOAD_COMPLETE');
+  });
+  video.addEventListener('playing', () => { if (engine) { finishStartup(); mark(''); } });
+  video.addEventListener('error', () => {
+    if (engine && video.error) fail('VIDEO_ERROR_' + video.error.code);
   });
   for (const [dom, app] of [['timeupdate','TIME_UPDATE'],['playing','PLAYING'],['pause','PAUSE']]) {
     video.addEventListener(dom, () => { if (engine) emit(app); });
@@ -146,7 +177,7 @@
       buses.set(ns, bus); bus.onMessage = fn;
     },
     sendCustomMessage(ns, id, msg) { if (id) buses.get(ns)?.send(id,msg); else buses.get(ns)?.broadcast(msg); },
-    start: () => transport.start(), stop: () => transport.stop(),
+    start: () => { mark('WAIT_LOAD'); transport.start(); }, stop: () => transport.stop(),
   };
   window.cast.framework = {
     CastReceiverContext:{getInstance:() => context}, CastReceiverOptions:class {},

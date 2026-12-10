@@ -7,7 +7,7 @@ const path = require('node:path');
 test('movie receiver handles Cast LOAD with Widevine, bookmark and clear replacement', () => {
   const video = {style: {}, addEventListener() {}};
   const host = {attachShadow: () => ({append() {}})};
-  let media, player, failure;
+  let media, player, failure, timeout;
   class MediaManager {
     constructor() { media = this; }
     onStop() {}
@@ -24,7 +24,8 @@ test('movie receiver handles Cast LOAD with Widevine, bookmark and clear replace
   }
   const cast = {receiver:{CastReceiverManager:{getInstance: () => ({})}, MediaManager}};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../experiments/hls-movie/runtime.js'), 'utf8'), {
-    Hls, window:{Hls, cast, addEventListener() {}}, document:{querySelector: () => host, createElement: () => video},
+    Hls, setTimeout: fn => { timeout = fn; return 1; }, clearTimeout: () => { timeout = null; },
+    window:{Hls, cast, addEventListener() {}}, document:{querySelector: () => host, createElement: () => video},
   });
   cast.framework.CastReceiverContext.getInstance().getPlayerManager().setMessageInterceptor('LOAD', r => r);
   const load = (data) => media.onLoad({data:{currentTime:32, media:{contentUrl:'https://example.test/movie.m3u8',
@@ -50,6 +51,8 @@ test('movie receiver handles Cast LOAD with Widevine, bookmark and clear replace
   load({});
   assert.equal(protectedPlayer.destroyed, true);
   assert.equal(player.config.emeEnabled, undefined);
+  timeout();
+  assert.equal(failure, 'START_TIMEOUT / MANIFEST');
   load({manifestType:'DASH'});
   assert.equal(failure, 'DASH_NOT_SUPPORTED');
   load({contentKind:'recording'});
