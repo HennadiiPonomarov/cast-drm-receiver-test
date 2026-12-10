@@ -76,7 +76,6 @@ const qualityStateIconElement = document.getElementById('receiver-quality-state-
 const pictureLabelElement = document.getElementById('receiver-picture-label');
 const speedLabelElement = document.getElementById('receiver-speed-label');
 const speedValueElement = document.getElementById('receiver-speed-value');
-const settingFeedbackElement = document.getElementById('receiver-setting-feedback');
 const optionsElement = document.getElementById('receiver-options');
 const optionsTitleElement = document.getElementById('receiver-options-title');
 const optionsListElement = document.getElementById('receiver-options-list');
@@ -115,7 +114,6 @@ let thumbnailSprite = null;
 let thumbnailRenderReported = false;
 let thumbnailRenderKey = '';
 let controlsTimer = null;
-let settingFeedbackTimer = null;
 let controlsGeneration = 0;
 let menuSection = 'audio';
 let menuSelection = 0;
@@ -1232,7 +1230,6 @@ function setReceiverUiLanguage(value, refresh = false) {
   if (endMetaElement) endMetaElement.textContent = translate('finished');
   if (loaderLabelElement) loaderLabelElement.textContent = translate('loading');
   if (errorElement?.classList.contains('visible')) renderErrorText(displayedErrorCode);
-  clearSettingFeedback();
 }
 
 function sendReceiverMessage(payload) {
@@ -1762,7 +1759,6 @@ function scheduleTransitionHide(delay = 1500) {
 }
 
 function hidePause() {
-  clearSettingFeedback();
   controlsTimer = clearTimer(controlsTimer);
   hideOptions();
   setLayerVisible(pauseElement, false);
@@ -2021,7 +2017,7 @@ function updateControlLabels() {
   const rateIcon = rateIcons[getReceiverPlaybackRate()];
   setControlIcon(speedLabelElement, rateIcon);
   if (speedValueElement) speedValueElement.classList.toggle('icon-described', Boolean(rateIcon));
-  if (pictureLabelElement) pictureLabelElement.textContent = translate('picture');
+  if (pictureLabelElement) pictureLabelElement.textContent = translate(mode);
   if (speedLabelElement) speedLabelElement.textContent = translate('speed');
   if (speedValueElement) speedValueElement.textContent = formatReceiverSpeed(getReceiverPlaybackRate());
   if (rewindLabelElement) {
@@ -3504,7 +3500,11 @@ function receiverVideo() {
 function getReceiverPlaybackRates() { return RECEIVER_PLAYBACK_RATES; }
 function getReceiverPictureModes() { return RECEIVER_PICTURE_MODES; }
 function getReceiverPictureMode() { return receiverPictureMode; }
-function getReceiverPlaybackRate() { return receiverVideo()?.playbackRate ?? 1; }
+function getReceiverPlaybackRate() {
+  const rate = receiverVideo()?.playbackRate;
+  return receiverCore.resolveRequestedRate(currentPresentation,
+    Number.isFinite(rate) && rate >= 0.25 && rate <= 2 ? rate : requestedPlaybackRate);
+}
 function canChangeReceiverPlaybackRate() {
   return receiverCore.allowsPlaybackRate(currentPresentation) && Boolean(receiverVideo());
 }
@@ -3527,7 +3527,7 @@ function applyRequestedPlaybackRate() {
   const media = receiverVideo();
   if (!media || !currentPresentation) return false;
   const applied = receiverCore.applyPlaybackRate(media, requestedPlaybackRate);
-  if (!applied) requestedPlaybackRate = media.playbackRate;
+  if (!applied) requestedPlaybackRate = getReceiverPlaybackRate();
   reportPlaybackRate();
   return applied;
 }
@@ -3604,10 +3604,6 @@ function showOptionsForControl(control) {
   return showOptions(control);
 }
 
-function clearSettingFeedback() {
-  settingFeedbackTimer = clearTimer(settingFeedbackTimer);
-  if (settingFeedbackElement) settingFeedbackElement.textContent = '';
-}
 
 function cycleReceiverSetting(control) {
   const picture = control === 'picture';
@@ -3620,12 +3616,6 @@ function cycleReceiverSetting(control) {
   if (!applied) return;
   updateControlLabels();
   showPause(true);
-  clearSettingFeedback();
-  if (settingFeedbackElement) {
-    const activeLabel = picture ? translate(getReceiverPictureMode()) : formatReceiverSpeed(getReceiverPlaybackRate());
-    settingFeedbackElement.textContent = translate(control) + ': ' + activeLabel;
-    settingFeedbackTimer = setTimeout(clearSettingFeedback, 1600);
-  }
 }
 
 function activateFocusedControl() {

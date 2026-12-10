@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8">
     <meta name="sweet-receiver-version" content="0.0.8">
-    <meta name="sweet-receiver-build" content="16">
+    <meta name="sweet-receiver-build" content="17">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>SWEET Cast Lab Receiver</title>
     <script src="https://www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js"></script>
@@ -850,18 +850,6 @@
       .receiver-control img.setting-icon[hidden] { display:none; }
       #receiver-speed-value.icon-described { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
       #receiver-speed-value:not(.icon-described) { top:50%; transform:translate(-50%, -50%); }
-      #receiver-setting-feedback {
-        position: absolute;
-        right: 5vw;
-        bottom: 25vh;
-        padding: 8px 14px;
-        border-radius: 6px;
-        background: rgba(15, 23, 29, .9);
-        color: #fff;
-        font: 600 clamp(14px, 1.1vw, 22px)/1.3 'Inter', Arial, sans-serif;
-      }
-
-      #receiver-setting-feedback:empty { display: none; }
 
       #receiver-pause-timeline.focused #receiver-pause-progress {
         height: 4px;
@@ -1269,7 +1257,7 @@
 
     </style>
     <script defer src="receiver-core.js?v=0.0.8"></script>
-    <script defer src="receiver.js?v=audio16"></script>
+    <script defer src="receiver.js?v=controls17"></script>
   </head>
   <body>
     <span id="receiver-version" hidden></span>
@@ -1305,7 +1293,6 @@
       </div>
     </div>
     <div id="receiver-pause" class="receiver-layer" aria-hidden="true">
-      <div id="receiver-setting-feedback" role="status" aria-live="polite"></div>
       <div id="receiver-pause-heading">
         <h1 id="receiver-pause-title"></h1>
         <div id="receiver-pause-label"></div>
