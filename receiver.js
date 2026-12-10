@@ -607,11 +607,12 @@ function ensureSubtitleOverrideStyle(root) {
     const height = document.documentElement.clientHeight;
     const panel = subtitlesLifted && controlsAreVisible()
       ? document.getElementById('receiver-pause-content')?.getBoundingClientRect() : null;
-    const inset = panel?.height ? Math.max(0, height - panel.top + height * 0.015) : 0;
+    const inset = Math.max(height * 0.045, panel?.height ? height - panel.top + height * 0.015 : 0);
     nativeRules = `video::cue {color:${foregroundColor} !important; background-color:${backgroundColor} !important;
       text-shadow:${subtitleTextShadow()} !important; font-size:${subtitleFontSize().toFixed(2)}vh !important;
-      font-family:Inter,Arial,sans-serif !important;}
-      video::-webkit-media-text-track-container {transform:translateY(-${Math.round(inset)}px) !important;}`;
+      font-family:Inter,Arial,sans-serif !important; line-height:1.22 !important;}
+      video::-webkit-media-text-track-container {transform:translateY(-${Math.round(inset)}px) !important;
+        transition:transform 180ms cubic-bezier(0.22,1,0.36,1);}`;
   }
   const css = [
     nativeRules,
@@ -4105,6 +4106,7 @@ playerManager.setMessageInterceptor(cast.framework.messages.MessageType.LOAD, lo
   playbackPaused = loadRequest.autoplay === false;
   showControlsOnNextPlayback = true;
   currentPresentation = presentationFor(media, customData);
+  if (customData.subtitleAppearance) applySenderSubtitleStyle(customData.subtitleAppearance);
   if (!currentPresentation.isLive && (currentPresentation.isSeries || currentPresentation.isRecording)
       && media?.customData && typeof media.customData === 'object' && !Array.isArray(media.customData)) {
     // CAF may omit media on subsequent statuses. Only media carrying this exact

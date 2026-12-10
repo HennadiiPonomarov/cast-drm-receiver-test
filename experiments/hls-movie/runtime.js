@@ -17,6 +17,7 @@
   let engine = null, loading = false, current = null, style = {};
   let reportedDuration = 0;
   let replacementTracks = null;
+  let subtitlesOff = false;
   const playbackData = r => r?.media?.customData?.sweetPlayback || r?.customData?.sweetPlayback || r?.media?.customData || {};
   const preference = t => t && (t.name || t.lang) ? {name:t.name, lang:t.lang, assocLang:t.assocLang} : undefined;
   const badge = document.querySelector('#receiver-build');
@@ -29,7 +30,7 @@
   const mark = value => {
     stage = value;
     record(value || 'PLAYING');
-    if (badge) badge.textContent = 'hls.js 1.6.13 · all streams test 14' + (value ? ' · ' + value : '');
+    if (badge) badge.textContent = 'hls.js 1.6.13 · all streams test 15' + (value ? ' · ' + value : '');
   };
   function finishStartup() {
     clearTimeout(startupTimer);
@@ -45,8 +46,13 @@
   };
   const text = {
     getTracks: () => tracks(false), getTrackById: id => tracks(false)[id],
-    getActiveIds: () => engine && engine.subtitleTrack >= 0 ? [engine.subtitleTrack] : [],
-    setActiveByIds: ids => { if (engine) engine.subtitleTrack = ids.length ? Number(ids[0]) : -1; },
+    getActiveIds: () => engine && !subtitlesOff && engine.subtitleTrack >= 0 ? [engine.subtitleTrack] : [],
+    setActiveByIds: ids => {
+      if (!engine) return;
+      subtitlesOff = !ids.length;
+      engine.subtitleDisplay = !subtitlesOff;
+      engine.subtitleTrack = subtitlesOff ? -1 : Number(ids[0]);
+    },
     getTextTracksStyle: () => style, setTextTrackStyle: next => { style = next; },
   };
   function clear() {
@@ -71,7 +77,7 @@
     replacementTracks = engine && after.contentKey && after.contentKey === before.contentKey
       && (before.maxHeight !== after.maxHeight || after.qualityReplacement === true) ? {
         audio:preference(engine.audioTracks?.[engine.audioTrack]),
-        subtitle:preference(engine.subtitleTracks?.[engine.subtitleTrack]), off:engine.subtitleTrack === -1,
+        subtitle:!subtitlesOff && preference(engine.subtitleTracks?.[engine.subtitleTrack]), off:subtitlesOff || engine.subtitleTrack === -1,
       } : null;
     clear();
     loading = true;
@@ -138,6 +144,8 @@
         ...(replacementTracks?.subtitle && {subtitlePreference:replacementTracks.subtitle}),
       });
       engine = hls;
+      subtitlesOff = data.selectedSubtitleId === -1 || replacementTracks?.off === true;
+      if (subtitlesOff) hls.subtitleDisplay = false;
       emit('BUFFERING', {isBuffering:true});
       startupTimer = setTimeout(() => {
         if (engine === hls) fail('START_TIMEOUT / ' + stage + (startupHint ? ' / ' + startupHint : ''));
@@ -215,6 +223,7 @@
   video.addEventListener('loadedmetadata', () => {
     if (!engine || !loading) return;
     loading = false;
+    if (subtitlesOff) engine.subtitleTrack = -1;
     reportDuration();
     if (current?.autoplay === false) { finishStartup(); mark('PAUSED'); }
     const find = (list,p) => p ? list?.findIndex(t => t.name === p.name && t.lang === p.lang) : -1;
@@ -257,7 +266,7 @@
       const bus = transport.getCastMessageBus(ns, sdk.CastMessageBus.MessageType.JSON);
       buses.set(ns, bus); bus.onMessage = event => {
         if (event.data?.type === 'movie-test-trace-read') {
-          bus.send(event.senderId, {type:'movie-test-trace', build:14, trace:trace.slice()});
+          bus.send(event.senderId, {type:'movie-test-trace', build:15, trace:trace.slice()});
         } else fn(event);
       };
     },

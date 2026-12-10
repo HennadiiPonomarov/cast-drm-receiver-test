@@ -107,4 +107,14 @@ test('movie receiver handles Cast LOAD with Widevine, bookmark and clear replace
   events.loadedmetadata();
   assert.equal(restored.matchedAudio,0);
   assert.equal(restored.matchedSubtitle,1);
+  load({contentKey:'off-film',selectedSubtitleId:-1});
+  const subtitles = mgr.getTextTracksManager();
+  player.subtitleTrack = 0; // Manifest declares Polish DEFAULT=YES.
+  assert.equal(player.subtitleDisplay,false);
+  assert.equal(subtitles.getActiveIds().length,0);
+  events.loadedmetadata();
+  assert.equal(player.subtitleTrack,-1);
+  subtitles.setActiveByIds([0]);
+  assert.equal(player.subtitleDisplay,true);
+  assert.equal(subtitles.getActiveIds()[0],0);
 });
