@@ -30,7 +30,7 @@
   let startupTimer, stage, startupHint;
   let qualityLimit = 'Auto', measuredSize = '', ladderInfo = '';
   function drawBadge() {
-    if (badge) badge.textContent = 'hls.js 1.6.13 · all streams test 29' +
+    if (badge) badge.textContent = 'hls.js 1.6.13 · all streams test 30' +
       (stage ? ' · ' + stage : '') + (measuredSize ? ' · ' + qualityLimit + ' → ' + measuredSize : '') +
       (ladderInfo ? ' · ' + ladderInfo : '');
   }
@@ -61,7 +61,12 @@
   const audio = {
     getTracks: () => tracks(true), getActiveId: () => engine?.audioTrack ?? -1,
     getTrackById: id => tracks(true)[id],
-    setActiveById: id => { if (engine && tracks(true)[id]) engine.audioTrack = Number(id); },
+    setActiveById: id => {
+      if (engine && tracks(true)[id] && engine.audioTrack !== Number(id)) {
+        record('AUDIO_REQUEST:' + Number(id));
+        engine.audioTrack = Number(id);
+      }
+    },
   };
   const text = {
     getTracks: () => tracks(false), getTrackById: id => tracks(false)[id],
@@ -213,6 +218,9 @@
         ...(replacementTracks?.subtitle && {subtitlePreference:replacementTracks.subtitle}),
       });
       engine = hls;
+      hls.on(Hls.Events.AUDIO_TRACK_SWITCHED, (_, {id}) => {
+        if (engine === hls) record('AUDIO_SWITCHED:' + id);
+      });
       hls.on(Hls.Events.FRAG_BUFFERED, (_, {frag}) => {
         if (engine !== hls || frag?.type !== 'main' || typeof frag.sn !== 'number') return;
         const bps = frag.stats?.bwEstimate;
@@ -354,7 +362,7 @@
       const bus = transport.getCastMessageBus(ns, sdk.CastMessageBus.MessageType.JSON);
       buses.set(ns, bus); bus.onMessage = event => {
         if (event.data?.type === 'movie-test-trace-read') {
-          bus.send(event.senderId, {type:'movie-test-trace', build:29, trace:trace.slice()});
+          bus.send(event.senderId, {type:'movie-test-trace', build:30, trace:trace.slice()});
         } else fn(event);
       };
     },

@@ -3902,6 +3902,12 @@ function consumeRemoteKey(event) {
   event.stopImmediatePropagation?.();
 }
 
+// Some remotes also dispatch the release to platform playback controls.
+// Consume only releases whose press our overlay actually handled.
+const handledNavigationKeys = new Set();
+const physicalKey = event => event.code || event.key || event.keyCode || event.which;
+window.addEventListener('blur', () => handledNavigationKeys.clear());
+
 function handleReceiverKey(event) {
   if (event.target?.id === 'sweet-harness-panel') return;
   const key = event.key || '';
@@ -3978,6 +3984,7 @@ function handleReceiverKey(event) {
     stopPlaybackFromRemote();
     return;
   }
+  if (left || right || up || down || enter || playPause) handledNavigationKeys.add(physicalKey(event));
   consumeRemoteKey(event);
 
   if (stop) {
@@ -4101,6 +4108,10 @@ function handleReceiverKeyUp(event) {
   if (!usesCustomControls()) {
     return;
   }
+  if (handledNavigationKeys.delete(physicalKey(event))) {
+    consumeRemoteKey(event);
+    return;
+  }
   if (suppressBackKeyUp && isBackKeyEvent(event)) {
     consumeRemoteKey(event);
     suppressBackKeyUp = false;
@@ -4166,10 +4177,14 @@ window.addEventListener('resize', () => {
 playerManager.setMessageInterceptor(cast.framework.messages.MessageType.LOAD, loadRequest => {
   nextAudioPoll = 0;
   const media = loadRequest.media;
-  const customData = sweetPlaybackData(
-    media?.customData || loadRequest.customData || {});
   const mediaSettings = sweetPlaybackData(media?.customData);
   const requestSettings = sweetPlaybackData(loadRequest.customData);
+  const customData = receiverCore.normalizePlaybackSettings(requestSettings, mediaSettings);
+  if (customData.isRecording === true) {
+    // Archive playback can arrive in a LIVE transport envelope, including
+    // when the programme is still being recorded. It has a seekable window.
+    if (media) media.streamType = cast.framework.messages.StreamType.BUFFERED;
+  }
   setReceiverUiLanguage(hasOwn(mediaSettings, 'uiLanguage') ? mediaSettings.uiLanguage : requestSettings.uiLanguage);
   const previousKey = currentPresentation?.contentKey;
   observeReceiverVideo(null);

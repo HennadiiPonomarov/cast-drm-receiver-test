@@ -242,6 +242,15 @@
     return Number.isFinite(new Date(epoch * 1000).getTime()) ? epoch : null;
   }
 
+  function normalizePlaybackSettings(requestSettings, mediaSettings) {
+    const data = {...requestSettings, ...mediaSettings};
+    if (data.isRecording === true || data.contentKind === 'recording') {
+      data.isRecording = true;
+      data.isLive = false;
+    }
+    return data;
+  }
+
   function playbackSeekWindow(presentation, duration, ranges, position, now = Date.now() / 1000) {
     if (presentation?.isLive) return null;
     const finite = Number.isFinite(duration) && duration > 0;
@@ -371,6 +380,7 @@
     parseThumbnailManifest,
     imageTrackUrl, imagePlaylist,
     playbackSeekWindow,
+    normalizePlaybackSettings,
     resolveUiLanguage,
     allowsPlaybackRate,
     findReceiverVideo,

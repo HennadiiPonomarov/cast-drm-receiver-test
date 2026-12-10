@@ -1,6 +1,17 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {createSubtitleSelectionGuard, trackIdOrNone} = require('../receiver-core.js');
+const {normalizePlaybackSettings, playbackSeekWindow} = require('../receiver-core.js');
+
+test('recording B in a live envelope stays seekable; a true live channel does not', () => {
+  const data = normalizePlaybackSettings({contentKind:'recording',loadId:2}, {isLive:true});
+  assert.equal(data.loadId,2);
+  assert.equal(data.isRecording,true);
+  assert.deepEqual(playbackSeekWindow(data,1800,null,0),{start:0,end:1800});
+  assert.deepEqual(playbackSeekWindow(data,Infinity,{length:1,start:()=>30,end:()=>180},45),
+    {start:30,end:180});
+  assert.equal(playbackSeekWindow(normalizePlaybackSettings({}, {isLive:true}),1800,null,0),null);
+});
 
 test('a same-film replacement LOAD releases the previous subtitle selection lock', () => {
   const guard = createSubtitleSelectionGuard(10000);
