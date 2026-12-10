@@ -14,3 +14,21 @@ test('reports only structural KID signals, including Widevine v0 protobuf', () =
   assert.equal(facts(key + ',KEYID=0x' + 'ab'.repeat(16)), 'PSSH0:PROTO_KID_YES,WV:KEYID_YES');
   assert.equal(facts('#EXTM3U\nhttps://private.example/secret'), 'NO_KEY_TAG');
 });
+
+test('reads track KID from encrypted MP4 sample entries only', () => {
+  const kid = vm.runInNewContext(fs.readFileSync(path.join(__dirname,
+    '../experiments/hls-movie/trace.js'), 'utf8') + ';movieInitKid');
+  const box = (name, ...parts) => {
+    const b = Buffer.concat([Buffer.alloc(8), ...parts]);
+    b.writeUInt32BE(b.length); b.write(name,4); return b;
+  };
+  const t = Buffer.alloc(24); t[6] = 1; t.fill(123,8);
+  const enc = box('sinf',box('schi',box('tenc',t)));
+  for (const [type,size] of [['encv',78],['enca',28]]) {
+    let b = box('stsd', Buffer.from([0,0,0,0,0,0,0,1]),box(type,Buffer.alloc(size),enc));
+    for (const name of ['stbl','minf','mdia','trak','moov']) b = box(name,b);
+    assert.equal(kid(b),'7b'.repeat(16));
+    assert.equal(kid(b.subarray(0,-1)),null);
+  }
+  assert.equal(kid(box('mdat',enc)),null);
+});

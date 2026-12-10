@@ -25,7 +25,7 @@
   const mark = value => {
     stage = value;
     record(value || 'PLAYING');
-    if (badge) badge.textContent = 'hls.js 1.6.13 · movie test 6' + (value ? ' · ' + value : '');
+    if (badge) badge.textContent = 'hls.js 1.6.13 · movie test 7' + (value ? ' · ' + value : '');
   };
   function finishStartup() {
     clearTimeout(startupTimer);
@@ -97,12 +97,22 @@
       const Loader = Hls.DefaultConfig?.loader;
       const probe = Loader ? {pLoader: class extends Loader {
         load(ctx, config, callbacks) {
-          super.load(ctx, config, {...callbacks, onSuccess: (...args) => {
+          super.load(ctx, config, {...callbacks, onSuccess: async (...args) => {
             try {
               const kind = ['manifest','level','audioTrack','subtitleTrack'].includes(ctx.type) ? ctx.type : 'playlist';
-              if (typeof args[0]?.data === 'string') record(kind + ':' + moviePlaylistFacts(args[0].data));
+              if (typeof args[0]?.data === 'string') {
+                const facts = moviePlaylistFacts(args[0].data);
+                record(kind + ':' + facts);
+                if (facts.includes('WV:KEYID_NO') && ['level','audioTrack'].includes(kind)) {
+                  const guard = new AbortController();
+                  const timeout = setTimeout(() => guard.abort(), 5000);
+                  try { args[0].data = await movieRepairPlaylist(args[0].data, args[0].url || ctx.url,
+                    step => record(kind + ':' + step), guard.signal); }
+                  finally { clearTimeout(timeout); }
+                }
+              }
             } catch (_) { record('PLAYLIST_PROBE_FAILED'); }
-            callbacks.onSuccess(...args);
+            if (engine === hls && !this.stats?.aborted) callbacks.onSuccess(...args);
           }});
         }
       }} : {};
@@ -205,7 +215,7 @@
       const bus = transport.getCastMessageBus(ns, sdk.CastMessageBus.MessageType.JSON);
       buses.set(ns, bus); bus.onMessage = event => {
         if (event.data?.type === 'movie-test-trace-read') {
-          bus.send(event.senderId, {type:'movie-test-trace', build:6, trace:trace.slice()});
+          bus.send(event.senderId, {type:'movie-test-trace', build:7, trace:trace.slice()});
         } else fn(event);
       };
     },

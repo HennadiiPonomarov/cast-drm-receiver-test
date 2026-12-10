@@ -45,3 +45,62 @@ function moviePlaylistFacts(text) {
   }
   return [...facts].sort().join(',') || 'NO_KEY_TAG';
 }
+
+// Walk only encrypted sample descriptions. Never interpret media bytes as boxes.
+function movieInitKid(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const ids = new Set();
+  function walk(start, end, parents) {
+    for (let at = start; at < end;) {
+      if (end - at < 8) throw Error();
+      const size = view.getUint32(at), next = at + size, body = at + 8;
+      if (size < 8 || next > end) throw Error();
+      const type = String.fromCharCode(...bytes.subarray(at + 4, body));
+      const path = parents + '/' + type;
+      if (['/moov','/moov/trak','/moov/trak/mdia','/moov/trak/mdia/minf','/moov/trak/mdia/minf/stbl'].includes(path))
+        walk(body, next, path);
+      else if (path.endsWith('/stbl/stsd')) walk(body + 8, next, path);
+      else if (path.endsWith('/stsd/encv')) walk(body + 78, next, path);
+      else if (path.endsWith('/stsd/enca') && size >= 36 && view.getUint16(body + 8) === 0)
+        walk(body + 28, next, path);
+      else if (/\/enc[va]\/sinf$|\/sinf\/schi$/.test(path)) walk(body, next, path);
+      else if (path.endsWith('/schi/tenc') && size >= 32 && bytes[body] <= 1 && bytes[body + 6] === 1)
+        ids.add(Array.from(bytes.subarray(body + 8, body + 24), x => x.toString(16).padStart(2, '0')).join(''));
+      at = next;
+    }
+  }
+  try { walk(0, bytes.length, ''); } catch (_) { return null; }
+  const [id] = ids;
+  return ids.size === 1 && !/^0+$/.test(id) ? id : null;
+}
+
+async function movieRepairPlaylist(source, base, note, signal) {
+  const keys = new Set(source.match(/^#EXT-X-KEY:[^\r\n]*/gm));
+  const maps = new Set(source.match(/^#EXT-X-MAP:[^\r\n]*/gm));
+  if (keys.size !== 1 || maps.size !== 1) return source;
+  const [key] = keys, [map] = maps;
+  if (!moviePlaylistFacts(key).includes('WV:KEYID_NO') || /,KEYID=/i.test(key)) return source;
+  const location = /[:,]URI="([^"]+)"/.exec(map);
+  if (!location) return source;
+  const url = new URL(location[1], base);
+  if (!/^https?:$/.test(url.protocol)) return source;
+  const range = /[:,]BYTERANGE="(\d+)@(\d+)"/.exec(map);
+  if (map.includes('BYTERANGE=') && !range) return source;
+  const max = 256 * 1024, n = range ? Number(range[1]) : max, offset = range ? Number(range[2]) : 0;
+  if (!Number.isSafeInteger(offset + n) || n < 1 || n > max) return source;
+  const response = await fetch(url, {headers:{Range:'bytes=' + offset + '-' + (offset + n - 1)}, signal});
+  if (!response.ok || (offset && response.status !== 206) || Number(response.headers.get('content-length')) > max || !response.body) return source;
+  const reader = response.body.getReader(), data = new Uint8Array(n);
+  let len = 0;
+  try {
+    while (len < n) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      const count = Math.min(value.length, n - len);
+      data.set(value.subarray(0,count),len); len += count;
+    }
+  } finally { await reader.cancel(); }
+  const kid = movieInitKid(data.subarray(0,len));
+  note(kid ? 'INIT_KID_FOUND' : 'INIT_KID_MISSING');
+  return kid ? source.replace(/^#EXT-X-KEY:[^\r\n]*/gm, line => line + ',KEYID=0x' + kid) : source;
+}
