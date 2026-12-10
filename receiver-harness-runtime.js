@@ -288,11 +288,11 @@
       contentType: 'application/x-mpegURL',
       tracks: standardTracks.map(track => ({...track})),
       metadata: {
-        title: kind === 'movie' ? 'Guardians of the Galaxy Vol. 3'
+        title: kind === 'series' ? 'Озёрный край' : kind === 'movie' ? 'Guardians of the Galaxy Vol. 3'
           : kind === 'recording' ? 'Discovery Channel HD'
             : 'National Geographic HD',
         subtitle: kind === 'series' ? 'Season 1, Episode 1' : '',
-        images: [{url: artwork}],
+        images: [{url: kind === 'live' || kind === 'recording' ? 'assets/harness-channel.svg' : artwork}],
       },
     };
     const customData = {
@@ -300,7 +300,9 @@
       loadId: ++loadSequence,
       contentKey: `browser-harness:${kind}`,
       backgroundUrl: background,
-      artworkUrl: artwork,
+      artworkUrl: common.metadata.images[0].url,
+      title: common.metadata.title,
+      seriesSubtitle: kind === 'series' ? 'Сезон 1 · Серия 1 — Первый маршрут' : '',
       isLive: kind === 'live',
       isRecording: kind === 'recording',
       isMovie: kind === 'movie' || kind === 'series',

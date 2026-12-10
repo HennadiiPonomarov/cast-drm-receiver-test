@@ -1675,6 +1675,7 @@ function presentationBadge(presentation = currentPresentation) {
 }
 
 function presentationSecondaryText(presentation = currentPresentation) {
+  if (presentation?.isSeries) return presentation.subtitle || '';
   if (!presentation || presentation.isMovie) {
     return '';
   }
