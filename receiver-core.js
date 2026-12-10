@@ -339,11 +339,16 @@
   function createScrubPause(isPaused, pause, play) {
     const owners = new Set();
     let resume = false;
+    let restoring = null;
     return {
+      buttonPaused() { return owners.size ? !resume : restoring ? false : isPaused(); },
       begin(owner) {
         if (!owners.size) {
-          resume = !isPaused();
+          resume = !!restoring || !isPaused();
+          restoring = null;
+          owners.add(owner);
           if (resume) pause();
+          return;
         }
         owners.add(owner);
       },
@@ -351,9 +356,13 @@
         if (!owners.delete(owner) || owners.size) return;
         const shouldPlay = resume;
         resume = false;
-        if (shouldPlay && isPaused()) play();
+        if (shouldPlay && isPaused()) {
+          const token = restoring = {};
+          const settled = () => { if (restoring === token) restoring = null; };
+          Promise.resolve(play()).then(settled, settled);
+        }
       },
-      reset() { owners.clear(); resume = false; },
+      reset() { owners.clear(); resume = false; restoring = null; },
     };
   }
 

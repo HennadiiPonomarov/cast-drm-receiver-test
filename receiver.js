@@ -2064,7 +2064,7 @@ function updateControlLabels() {
     forwardLabelElement.textContent = seekControlLabel(1);
   }
   if (playLabelElement) {
-    playLabelElement.textContent = playbackControlLabel(isPlaybackPaused());
+    playLabelElement.textContent = playbackControlLabel(scrubPause.buttonPaused());
   }
   if (audioLabelElement) {
     audioLabelElement.textContent = translate('audio');
@@ -2102,7 +2102,7 @@ function showPause(autoHide = false) {
   updatePauseProgress();
   updateControlLabels();
   if (playStateIconElement) {
-    playStateIconElement.src = isPlaybackPaused()
+    playStateIconElement.src = scrubPause.buttonPaused()
       ? 'assets/player/play.svg'
       : 'assets/player/pause.svg';
   }

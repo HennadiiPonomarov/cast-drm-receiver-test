@@ -9,7 +9,9 @@ for (const initiallyPaused of [false, true]) {
       () => { calls.push('play'); paused = false; });
     gate.begin('pointer'); gate.begin('pointer'); gate.begin('remote');
     assert.equal(paused, true);
+    assert.equal(gate.buttonPaused(), initiallyPaused);
     gate.finish('pointer');
+    assert.equal(gate.buttonPaused(), initiallyPaused);
     assert.equal(paused, true);
     gate.finish('remote'); gate.finish('remote');
     assert.equal(paused, initiallyPaused);
@@ -18,3 +20,18 @@ for (const initiallyPaused of [false, true]) {
     assert.equal(paused, true);
   });
 }
+test('pause event and delayed play acknowledgement do not flip the scrub icon', async () => {
+  let paused = false, acknowledge;
+  const gate = createScrubPause(() => paused, () => {
+    paused = true;
+    assert.equal(gate.buttonPaused(), false);
+  }, () => new Promise(resolve => { acknowledge = resolve; }));
+  gate.begin('pointer');
+  gate.finish('pointer');
+  assert.equal(gate.buttonPaused(), false);
+  paused = false;
+  acknowledge();
+  await Promise.resolve();
+  paused = true;
+  assert.equal(gate.buttonPaused(), true);
+});

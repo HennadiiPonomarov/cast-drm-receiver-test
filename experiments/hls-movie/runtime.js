@@ -29,7 +29,7 @@
   let startupTimer, stage, startupHint;
   let qualityLimit = 'Auto', measuredSize = '';
   function drawBadge() {
-    if (badge) badge.textContent = 'hls.js 1.6.13 · all streams test 24' +
+    if (badge) badge.textContent = 'hls.js 1.6.13 · all streams test 25' +
       (stage ? ' · ' + stage : '') + (measuredSize ? ' · ' + qualityLimit + ' → ' + measuredSize : '');
   }
   function measureVideo() {
@@ -312,7 +312,7 @@
       const bus = transport.getCastMessageBus(ns, sdk.CastMessageBus.MessageType.JSON);
       buses.set(ns, bus); bus.onMessage = event => {
         if (event.data?.type === 'movie-test-trace-read') {
-          bus.send(event.senderId, {type:'movie-test-trace', build:24, trace:trace.slice()});
+          bus.send(event.senderId, {type:'movie-test-trace', build:25, trace:trace.slice()});
         } else fn(event);
       };
     },
