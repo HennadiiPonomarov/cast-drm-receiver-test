@@ -29,7 +29,7 @@
   let startupTimer, stage, startupHint;
   let qualityLimit = 'Auto', measuredSize = '';
   function drawBadge() {
-    if (badge) badge.textContent = 'hls.js 1.6.13 · all streams test 25' +
+    if (badge) badge.textContent = 'hls.js 1.6.13 · all streams test 26' +
       (stage ? ' · ' + stage : '') + (measuredSize ? ' · ' + qualityLimit + ' → ' + measuredSize : '');
   }
   function measureVideo() {
@@ -108,7 +108,7 @@
     current = request;
     const unpack = value => value?.sweetPlayback || value || {};
     const data = {...unpack(request.customData), ...unpack(request.media.customData)};
-    qualityLimit = data.maxHeight > 0 ? data.maxHeight + 'p max' : 'Auto';
+    qualityLimit = data.maxHeight > 0 ? data.maxHeight + 'p' : 'Auto';
     const recording = data.isRecording === true || data.contentKind === 'recording';
     const live = !recording && (data.isLive === true || data.contentKind === 'live' || request.media.streamType === 'LIVE');
     record(recording ? 'RECORDING' : live ? 'LIVE' : 'VOD');
@@ -238,9 +238,15 @@
         if (engine !== hls) return;
         mark('MEDIA');
         if (data.maxHeight > 0) {
-          let cap = -1;
-          hls.levels.forEach((level, i) => { if (level.height <= data.maxHeight) cap = i; });
-          hls.autoLevelCapping = Math.max(0, cap);
+          const variants = hls.levels.map((level, index) => ({height:level.height, index}))
+            .filter(v => Number.isFinite(v.height) && v.height > 0)
+            .sort((a, b) => b.height - a.height);
+          const choice = variants.find(v => v.height <= data.maxHeight) || variants[variants.length - 1];
+          if (choice) {
+            hls.startLevel = choice.index;
+            hls.loadLevel = choice.index; // Manual rendition, not an ABR index ceiling.
+            if (choice.height !== Number(data.maxHeight)) qualityLimit += ' (' + choice.height + 'p)';
+          } else qualityLimit += ' (Auto)';
         }
         video.autoplay = request.autoplay !== false;
         if (video.autoplay) Promise.resolve().then(() => {
@@ -312,7 +318,7 @@
       const bus = transport.getCastMessageBus(ns, sdk.CastMessageBus.MessageType.JSON);
       buses.set(ns, bus); bus.onMessage = event => {
         if (event.data?.type === 'movie-test-trace-read') {
-          bus.send(event.senderId, {type:'movie-test-trace', build:25, trace:trace.slice()});
+          bus.send(event.senderId, {type:'movie-test-trace', build:26, trace:trace.slice()});
         } else fn(event);
       };
     },

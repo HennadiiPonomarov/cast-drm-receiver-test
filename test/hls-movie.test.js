@@ -97,7 +97,8 @@ test('movie receiver handles Cast LOAD with Widevine, bookmark and clear replace
   load({contentKey:'film', maxHeight:250, qualityReplacement:true});
   player.levels = [{height:144},{height:240},{height:360}];
   player.handlers.manifest();
-  assert.equal(player.autoLevelCapping,1);
+  assert.equal(player.startLevel,1);
+  assert.equal(player.loadLevel,1);
   assert.equal(player.config.audioPreference.name,'English');
   assert.equal(player.config.subtitlePreference.name,'Polski');
   player.audioTracks = original.audioTracks.slice().reverse();
@@ -117,4 +118,11 @@ test('movie receiver handles Cast LOAD with Widevine, bookmark and clear replace
   subtitles.setActiveByIds([0]);
   assert.equal(player.subtitleDisplay,true);
   assert.equal(subtitles.getActiveIds()[0],0);
+  for (const [height, index] of [[240,2],[720,0],[-1,undefined],[360,2],[144,2]]) {
+    load({contentKey:'film', maxHeight:height});
+    player.levels = [{height:720},{height:0},{height:240},{height:1080}];
+    player.handlers.manifest();
+    assert.equal(player.startLevel,index);
+    assert.equal(player.loadLevel,index);
+  }
 });
