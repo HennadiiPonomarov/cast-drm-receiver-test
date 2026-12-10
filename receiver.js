@@ -3284,6 +3284,16 @@ function enterStoppedState() {
 }
 
 function stopPlaybackFromRemote() {
+  // CAF resets its clock during stop; take the handoff position beforehand.
+  if (currentPresentation && !currentPresentation.isLive) {
+    const position = playerManager.getCurrentTimeSec();
+    if (Number.isFinite(position) && position >= 0) sendReceiverMessage({
+      type: 'return-position',
+      contentKey: currentPresentation.contentKey,
+      loadId: currentPresentation.loadId,
+      positionMs: Math.round(position * 1000),
+    });
+  }
   enterStoppedState();
   try {
     playerManager.stop();
