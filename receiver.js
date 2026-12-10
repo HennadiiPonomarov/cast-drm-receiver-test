@@ -500,6 +500,11 @@ function setControlsUiProfile(profile) {
 }
 
 function resolveControlsUiProfile() {
+  // Use one receiver-owned UI. Keep the former policy available for A/B tests.
+  if (new URLSearchParams(location.search).get('controls') !== 'auto') {
+    setControlsUiProfile(CONTROLS_UI_PROFILE.CUSTOM);
+    return;
+  }
   document.documentElement.dataset.controlsProfile = CONTROLS_UI_PROFILE.PENDING;
   const controls = cast.framework.ui?.Controls?.getInstance?.();
   if (!controls?.hasMediaControlsOverlay) {
