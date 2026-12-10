@@ -2295,14 +2295,15 @@ let nextAudioPoll = 0;
 function confirmedAudioId() {
   try {
     const manager = playerManager.getAudioTracksManager();
-    const id = receiverCore.trackIdOrNone(manager.getActiveId());
+    const id = receiverCore.trackIdOrNone(manager.getActiveId?.());
     return id >= 0 ? id : receiverCore.trackIdOrNone(manager.getActiveTrack?.()?.trackId);
   } catch (_) { return -1; }
 }
 function optionItems(section = menuSection) {
   if (section === 'audio') {
     const activeId = confirmedAudioId();
-    const markedId = activeId >= 0 ? activeId : currentPresentation?.appliedAudioId;
+    const markedId = activeId >= 0 && audioTrackCatalog.some(track => sameTrackId(track.trackId, activeId))
+      ? activeId : currentPresentation?.appliedAudioId;
     return audioTrackCatalog.map(track => ({
       id: track.trackId,
       kind: 'audio-track',
@@ -3392,6 +3393,16 @@ function restoreRequestedTrackSelection() {
         requestedAudioId = -1;
         ready = false;
       }
+    }
+    if (!currentPresentation.initialAudioName && requestedAudioId < 0
+        && (currentPresentation.isMovie || currentPresentation.isSeries)) {
+      const tracks = audioManager.getTracks();
+      const activeId = confirmedAudioId();
+      // When casting before the local player starts it may not have a track
+      // list yet. Keep CAF's active track, otherwise apply the site's first-row default.
+      requestedAudioId = tracks.some(track => sameTrackId(track.trackId, activeId))
+        ? activeId : receiverCore.trackIdOrNone(tracks[0]?.trackId);
+      if (requestedAudioId < 0) ready = false;
     }
     const requestedSubtitleId = Number(currentPresentation.selectedSubtitleId);
 
