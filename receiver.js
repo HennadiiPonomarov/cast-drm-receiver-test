@@ -2786,9 +2786,7 @@ function applySelectedOption() {
       loadObserved: false,
       expiresAt: Date.now() + 60000,
     };
-    closeOptionsAndRestoreFocus('quality', false);
-    // A disconnected sender may never answer. Don't leave the bar pinned forever.
-    scheduleControlsHide(60000);
+    closeOptionsAndRestoreFocus('quality');
     sendReceiverMessage(request);
     return;
   }
