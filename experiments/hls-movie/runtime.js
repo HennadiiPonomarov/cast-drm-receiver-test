@@ -78,7 +78,7 @@
   let startupTimer, stage, startupHint;
   let qualityLimit = 'Auto', measuredSize = '', ladderInfo = '';
   function drawBadge() {
-    if (badge) badge.textContent = 'hls.js 1.6.13 · all streams test 38' +
+    if (badge) badge.textContent = 'hls.js 1.6.13 · all streams test 39' +
       (stage ? ' · ' + stage : '') + (measuredSize ? ' · ' + qualityLimit + ' → ' + measuredSize : '') +
       (ladderInfo ? ' · ' + ladderInfo : '');
   }
@@ -446,6 +446,23 @@
   };
   media.onStop = event => { clear(); defaultStop(event); emit('REQUEST_STOP',{confirmedTransportStop:true}); };
   const manager = {
+    trySwitchQuality(height, presentation) {
+      const hls = engine, data = playbackData(current);
+      if (!hls || loading || data.contentKey !== presentation.contentKey ||
+          data.loadId !== presentation.loadId || !hls.levels?.length) return false;
+      const levels = hls.levels;
+      const index = levels.findIndex(level => level.height === height);
+      // Auto must not stay trapped in a manifest limited by a previous LOAD.
+      if (height === -1 ? !presentation.qualityOptions.every(option =>
+        option.maxHeight <= 0 || levels.some(level => level.height === option.maxHeight)) : index < 0) return false;
+      try {
+        hls.nextLevel = height === -1 ? -1 : index;
+        if (height === -1 ? !hls.autoLevelEnabled : hls.manualLevel !== index) return false;
+        qualityLimit = height === -1 ? 'Auto' : height + 'p';
+        drawBadge();
+        return true;
+      } catch (_) { return false; }
+    },
     isLoadingTracks: () => loading,
     // Playback is configured in media.onLoad; never call the CAF/Shaka hook.
     setMediaPlaybackInfoHandler() {},
@@ -463,7 +480,7 @@
       const bus = transport.getCastMessageBus(ns, sdk.CastMessageBus.MessageType.JSON);
       buses.set(ns, bus); bus.onMessage = event => {
         if (event.data?.type === 'movie-test-trace-read') {
-          bus.send(event.senderId, {type:'movie-test-trace', build:35, trace:trace.slice()});
+          bus.send(event.senderId, {type:'movie-test-trace', build:39, trace:trace.slice()});
         } else fn(event);
       };
     },

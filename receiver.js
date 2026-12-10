@@ -2762,6 +2762,13 @@ function requestReceiverQuality(height) {
   if (active && pendingControlAfterLoad === active) pendingControlAfterLoad = null;
   receiverQualitySwitch = null;
   if (height === p.maxHeight) return;
+  if (playerManager.trySwitchQuality?.(height, p)) {
+    p.maxHeight = height;
+    p.locallyAppliedQuality = true;
+    updateControlLabels();
+    sendReceiverMessage({type:'quality-switched', contentKey:p.contentKey, loadId:p.loadId, maxHeight:height});
+    return;
+  }
   rememberTrackTimeline();
   const tracks = activeTrackSelection();
   receiverQualitySwitch = pendingControlAfterLoad = {
@@ -3735,7 +3742,7 @@ function applyQualityCatalog(message) {
   // preparing the requested replacement. Keep its catalog, not its selection.
   const awaitingLocalLoad = receiverQualitySwitch && !receiverQualitySwitch.ready
     && receiverQualitySwitch.targetLoadId === currentPresentation.loadId;
-  if (hasOwn(message, 'maxHeight') && !awaitingLocalLoad && !(pendingControlAfterLoad?.control === 'quality'
+  if (hasOwn(message, 'maxHeight') && !currentPresentation.locallyAppliedQuality && !awaitingLocalLoad && !(pendingControlAfterLoad?.control === 'quality'
       && Date.now() <= pendingControlAfterLoad.expiresAt)) {
     currentPresentation.maxHeight = normalizedMaxHeight(message.maxHeight);
   }

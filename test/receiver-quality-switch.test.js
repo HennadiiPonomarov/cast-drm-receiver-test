@@ -51,6 +51,18 @@ test('selecting confirmed height or Auto does not request another LOAD', () => {
   }
 });
 
+test('remote quality and Auto use the active player without reloading or accepting a stale catalog', () => {
+  const f = fixture();
+  f.env.playerManager.trySwitchQuality = () => true;
+  f.choose(360);
+  f.env.applyQualityCatalog({loadId:11, maxHeight:720, options:f.env.currentPresentation.qualityOptions});
+  assert.equal(f.selected(), 360);
+  f.choose(-1);
+  assert.equal(f.selected(), -1);
+  assert.deepEqual(f.messages.map(m => [m.type,m.loadId,m.maxHeight]),
+    [['quality-switched',11,360], ['quality-switched',11,-1]]);
+});
+
 test('coalesces rapid changes and waits for matching receiver and sender confirmations', () => {
   const f = fixture();
   f.choose(480); f.choose(-1); f.choose(360);
