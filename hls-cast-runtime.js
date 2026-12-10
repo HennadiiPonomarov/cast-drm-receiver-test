@@ -1,0 +1,122 @@
+// Experimental HLS-only runtime. The Cast media bus owns transport/status;
+// hls.js alone owns the media source. Adapt the existing SWEET overlay to both.
+(() => {
+  const host = document.querySelector('#receiver-player');
+  const root = host.attachShadow({mode:'open'});
+  const video = document.createElement('video');
+  video.playsInline = true;
+  video.style.cssText = 'width:100%;height:100%;object-fit:contain';
+  root.append(video);
+  host.getMediaElement = () => video;
+  const sdk = window.cast.receiver;
+  const transport = sdk.CastReceiverManager.getInstance();
+  const media = new sdk.MediaManager(video);
+  const listeners = new Map(), intercept = new Map(), buses = new Map();
+  const emit = (type, event = {}) => (listeners.get(type) || []).forEach(fn => fn(event));
+  const keys = words => Object.fromEntries(words.split(' ').map(key => [key, key]));
+  let engine = null, loading = false, current = null, style = {};
+  const tracks = audio => (audio ? engine?.audioTracks : engine?.subtitleTracks)?.map((t, i) => ({
+    trackId: i, name: t.name || '', language: t.lang || '',
+  })) || [];
+  const audio = {
+    getTracks: () => tracks(true), getActiveId: () => engine?.audioTrack ?? -1,
+    getTrackById: id => tracks(true)[id],
+    setActiveById: id => { if (engine && tracks(true)[id]) engine.audioTrack = Number(id); },
+  };
+  const text = {
+    getTracks: () => tracks(false), getTrackById: id => tracks(false)[id],
+    getActiveIds: () => engine && engine.subtitleTrack >= 0 ? [engine.subtitleTrack] : [],
+    setActiveByIds: ids => { if (engine) engine.subtitleTrack = ids.length ? Number(ids[0]) : -1; },
+    getTextTracksStyle: () => style, setTextTrackStyle: next => { style = next; },
+  };
+  function clear() {
+    const previous = engine;
+    engine = null; current = null; loading = false;
+    previous?.destroy();
+  }
+  function fail(code) {
+    const pending = loading;
+    clear();
+    if (pending) media.sendLoadError('LOAD_FAILED', {code});
+    else media.resetMediaElement('ERROR');
+    emit('ERROR', {reason:code});
+  }
+  media.onLoad = event => {
+    clear();
+    loading = true;
+    const request = intercept.get('LOAD')(event.data);
+    current = request;
+    const data = (request.media.customData || request.customData || {}).sweetPlayback || {};
+    const url = request.media.contentUrl || request.media.contentId;
+    if (data.manifestType === 'DASH' || /dash\+xml/i.test(request.media.contentType || '') ||
+        /\.mpd(?:[?#]|$)/i.test(url)) return fail('DASH_NOT_SUPPORTED');
+    if (!window.Hls?.isSupported()) return fail('HLS_NOT_SUPPORTED');
+    try {
+      const drm = data.licenseUrl ? {emeEnabled:true, drmSystems:{
+        'com.widevine.alpha':{licenseUrl:data.licenseUrl},
+      }} : {};
+      const hls = new Hls({...drm, startPosition: !data.isLive && request.currentTime > 0 ? request.currentTime : -1});
+      engine = hls;
+      hls.on(Hls.Events.ERROR, (_, e) => { if (engine === hls && e.fatal) fail(e.details || 'HLS_ERROR'); });
+      hls.on(Hls.Events.MEDIA_ATTACHED, () => { if (engine === hls) hls.loadSource(url); });
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        if (engine !== hls) return;
+        if (data.maxHeight > 0) {
+          let cap = -1;
+          hls.levels.forEach((level, i) => { if (level.height <= data.maxHeight) cap = i; });
+          hls.autoLevelCapping = Math.max(0, cap);
+        }
+        video.autoplay = request.autoplay !== false;
+        if (video.autoplay) video.play().catch(e => {
+          if (engine === hls && e.name !== 'AbortError') fail('PLAY_' + e.name);
+        });
+      });
+      hls.attachMedia(video);
+    } catch (_) { fail('HLS_LOAD_FAILED'); }
+  };
+  // The Cast SDK acknowledges the pending LOAD on loadedmetadata.
+  video.addEventListener('loadedmetadata', () => {
+    if (!engine || !loading) return;
+    loading = false;
+    emit('PLAYER_LOAD_COMPLETE');
+  });
+  for (const [dom, app] of [['timeupdate','TIME_UPDATE'],['playing','PLAYING'],['pause','PAUSE']]) {
+    video.addEventListener(dom, () => { if (engine) emit(app); });
+  }
+  video.addEventListener('waiting', () => { if (engine) emit('BUFFERING',{isBuffering:true}); });
+  video.addEventListener('canplay', () => { if (engine) emit('BUFFERING',{isBuffering:false}); });
+  video.addEventListener('ended', () => { if (engine) emit('MEDIA_FINISHED',{endedReason:'END_OF_STREAM',currentMediaTime:video.currentTime}); });
+  const defaultStop = media.onStop.bind(media);
+  media.onStop = event => { clear(); defaultStop(event); emit('REQUEST_STOP'); };
+  const manager = {
+    setMessageInterceptor: (type, fn) => intercept.set(type, fn),
+    addEventListener(type, fn) { if (!listeners.has(type)) listeners.set(type, []); listeners.get(type).push(fn); },
+    getAudioTracksManager: () => audio, getTextTracksManager: () => text,
+    getDurationSec: () => video.duration, getCurrentTimeSec: () => video.currentTime,
+    getPlayerState: () => !current ? 'IDLE' : loading ? 'BUFFERING' : video.paused ? 'PAUSED' : 'PLAYING',
+    play: () => video.play(), pause: () => video.pause(), seek: t => { video.currentTime = t; },
+    stop: () => { clear(); media.resetMediaElement('CANCELLED'); emit('REQUEST_STOP'); },
+  };
+  const context = {
+    getPlayerManager: () => manager,
+    addCustomMessageListener(ns, fn) {
+      const bus = transport.getCastMessageBus(ns, sdk.CastMessageBus.MessageType.JSON);
+      buses.set(ns, bus); bus.onMessage = fn;
+    },
+    sendCustomMessage(ns, id, msg) { if (id) buses.get(ns)?.send(id,msg); else buses.get(ns)?.broadcast(msg); },
+    start: () => transport.start(), stop: () => transport.stop(),
+  };
+  window.cast.framework = {
+    CastReceiverContext:{getInstance:() => context}, CastReceiverOptions:class {},
+    system:{MessageType:{JSON:'JSON'}}, events:{
+      EventType:keys('ERROR PLAYER_LOAD_COMPLETE REQUEST_STOP BUFFERING MEDIA_FINISHED MEDIA_STATUS PAUSE PLAYING TIME_UPDATE REQUEST_SEEK'),
+      EndedReason:{END_OF_STREAM:'END_OF_STREAM'},
+    }, messages:{
+      MessageType:keys('LOAD EDIT_TRACKS_INFO SET_PLAYBACK_RATE'), PlayerState:keys('IDLE BUFFERING PLAYING PAUSED'),
+      StreamType:keys('LIVE BUFFERED'), HlsSegmentFormat:keys('TS FMP4'), HlsVideoSegmentFormat:keys('MPEG2_TS FMP4'),
+      TextTrackWindowType:keys('ROUNDED_CORNERS'), TextTrackEdgeType:keys('NONE OUTLINE DROP_SHADOW RAISED DEPRESSED'),
+      TextTrackStyle:class {},
+    },
+  };
+  window.addEventListener('pagehide', clear, {once:true});
+})();
