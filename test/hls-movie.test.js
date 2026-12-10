@@ -5,7 +5,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 test('movie receiver handles Cast LOAD with Widevine, bookmark and clear replacement', () => {
-  const video = {style: {}, addEventListener() {}};
+  const events = {};
+  const video = {style: {}, addEventListener(k,fn) {events[k]=fn;}};
   const host = {attachShadow: () => ({append() {}})};
   let media, player, failure, timeout;
   class MediaManager {
@@ -70,4 +71,13 @@ test('movie receiver handles Cast LOAD with Widevine, bookmark and clear replace
   load({contentKind:'series'}, 42);
   assert.equal(player.config.startPosition, 42);
   assert.equal(failure, null);
+  const updates = [];
+  media.getMediaInformation = () => ({contentUrl:player.url});
+  media.setMediaInformation = (info, broadcast) => updates.push([info.duration,broadcast]);
+  video.duration = NaN;
+  events.loadedmetadata();
+  video.duration = 6885;
+  events.durationchange();
+  events.durationchange();
+  assert.deepEqual(updates, [[6885,true]]);
 });

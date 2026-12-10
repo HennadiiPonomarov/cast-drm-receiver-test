@@ -1953,7 +1953,10 @@ function updatePauseProgress(positionOverride = null, range = receiverSeekWindow
   const held = heldTrackTimeline();
   const clock = playerManager.getCurrentTimeSec();
   const hold = held && (!range || !Number.isFinite(clock) ||
+    (held.qualityReload && clock + 1 < held.position) ||
     (clock === 0 && held.position > 1 && !receiverVideo()?.seeking));
+  if (held?.qualityReload && !hold && (pendingSeek !== null ||
+      playerManager.getPlayerState() === cast.framework.messages.PlayerState.PLAYING)) trackSwitchTimeline = null;
   if (hold) range = held.range;
   const isLive = Boolean(currentPresentation?.isLive);
   const hasPositionOverride = positionOverride !== null
@@ -2758,6 +2761,7 @@ function applySelectedOption() {
     showSubtitleStyleOptions();
     return;
   } else if (item.kind === 'quality') {
+    rememberTrackTimeline();
     const tracks = activeTrackSelection();
     const request = {
       type: 'quality-request',
@@ -2776,6 +2780,7 @@ function applySelectedOption() {
       control: 'quality',
       contentKey: currentPresentation.contentKey,
       failedLoads: 0,
+      timeline: heldTrackTimeline(),
       maxHeight: item.id,
       loadObserved: false,
       expiresAt: Date.now() + 60000,
@@ -4122,6 +4127,11 @@ playerManager.setMessageInterceptor(cast.framework.messages.MessageType.LOAD, lo
     pendingControlAfterLoad = null;
   } else if (pendingControlAfterLoad) {
     pendingControlAfterLoad.loadObserved = true;
+    const saved = pendingControlAfterLoad.timeline;
+    if (saved && Date.now() <= pendingControlAfterLoad.expiresAt) {
+      trackSwitchTimeline = {...saved, generation:controlsGeneration, qualityReload:true,
+        until:performance.now() + 45000};
+    }
   }
   audioTrackCatalog = [];
   subtitleTrackCatalog = [];
@@ -4527,6 +4537,7 @@ if (cast.framework.events.EventType.TIME_UPDATE) {
 }
 
 playerManager.addEventListener(cast.framework.events.EventType.REQUEST_SEEK, event => {
+  trackSwitchTimeline = null;
   const position = event.requestData?.currentTime;
   if (usesCustomControls() && Number.isFinite(position)) {
     showPause(true);

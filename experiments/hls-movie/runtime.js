@@ -15,6 +15,7 @@
   const emit = (type, event = {}) => (listeners.get(type) || []).forEach(fn => fn(event));
   const keys = words => Object.fromEntries(words.split(' ').map(key => [key, key]));
   let engine = null, loading = false, current = null, style = {};
+  let reportedDuration = 0;
   const badge = document.querySelector('#receiver-build');
   const trace = [];
   function record(label) {
@@ -25,7 +26,7 @@
   const mark = value => {
     stage = value;
     record(value || 'PLAYING');
-    if (badge) badge.textContent = 'hls.js 1.6.13 · all streams test 10' + (value ? ' · ' + value : '');
+    if (badge) badge.textContent = 'hls.js 1.6.13 · all streams test 11' + (value ? ' · ' + value : '');
   };
   function finishStartup() {
     clearTimeout(startupTimer);
@@ -50,6 +51,7 @@
     startupHint = '';
     const previous = engine;
     engine = null; current = null; loading = false;
+    reportedDuration = 0;
     previous?.destroy();
   }
   function fail(code) {
@@ -186,9 +188,22 @@
     } catch (_) { fail('HLS_LOAD_FAILED'); }
   };
   // The Cast SDK acknowledges the pending LOAD on loadedmetadata.
+  function reportDuration() {
+    const seconds = video.duration;
+    if (!current || !engine || !Number.isFinite(seconds) || seconds <= 0 ||
+        Math.abs(seconds - reportedDuration) < 0.1 || current.media.streamType === 'LIVE') return;
+    const info = media.getMediaInformation?.();
+    if (!info || info.contentId !== current.media.contentId) return;
+    // MSE may acquire its real duration after the first MEDIA_STATUS.
+    // Publish the full MediaInformation so RemotePlayer.duration updates too.
+    media.setMediaInformation({...info, duration:seconds}, true);
+    reportedDuration = seconds;
+  }
+  video.addEventListener('durationchange', () => { if (!loading) reportDuration(); });
   video.addEventListener('loadedmetadata', () => {
     if (!engine || !loading) return;
     loading = false;
+    reportDuration();
     if (current?.autoplay === false) { finishStartup(); mark('PAUSED'); }
     emit('PLAYER_LOAD_COMPLETE');
   });
@@ -221,7 +236,7 @@
       const bus = transport.getCastMessageBus(ns, sdk.CastMessageBus.MessageType.JSON);
       buses.set(ns, bus); bus.onMessage = event => {
         if (event.data?.type === 'movie-test-trace-read') {
-          bus.send(event.senderId, {type:'movie-test-trace', build:10, trace:trace.slice()});
+          bus.send(event.senderId, {type:'movie-test-trace', build:11, trace:trace.slice()});
         } else fn(event);
       };
     },
