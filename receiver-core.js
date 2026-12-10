@@ -284,6 +284,42 @@
     };
   }
 
+  function imageTrackUrl(master, base) {
+    let best = null, rank = -Infinity;
+    for (const line of master.split(/\r?\n/)) {
+      if (!line.startsWith('#EXT-X-IMAGE-STREAM-INF:')) continue;
+      const attrs = Object.fromEntries(Array.from(line.slice(line.indexOf(':') + 1)
+        .matchAll(/(?:^|,)([A-Z0-9-]+)=(?:"([^"]*)"|([^,]*))/g), m => [m[1], m[2] ?? m[3]]));
+      if (attrs.CODECS !== 'jpeg' || !attrs.URI) continue;
+      const url = new URL(attrs.URI, base);
+      const height = Number((attrs.RESOLUTION || '').split('x')[1]) || 0;
+      const score = height >= 360 ? 1e6 - height : height;
+      if (/^https?:$/.test(url.protocol) && score > rank) { best = url.href; rank = score; }
+    }
+    return best;
+  }
+
+  function imagePlaylist(body, base) {
+    const lines = body.trim().split(/\r?\n/).map(s => s.trim());
+    if (lines[0] !== '#EXTM3U') return null;
+    const frames = [];
+    let start = 0, date = NaN, duration = NaN, gap = false;
+    for (const line of lines) {
+      if (/^#EXT-X-(?:BYTERANGE|KEY|MAP|TILES|DEFINE):/.test(line) && line !== '#EXT-X-KEY:METHOD=NONE') return null;
+      if (line.startsWith('#EXT-X-PROGRAM-DATE-TIME:')) date = Date.parse(line.slice(line.indexOf(':')+1));
+      else if (line === '#EXT-X-DISCONTINUITY') date = NaN;
+      else if (line === '#EXT-X-GAP') gap = true;
+      else if (line.startsWith('#EXTINF:')) duration = Number(line.slice(8).split(',')[0]);
+      else if (line && !line.startsWith('#')) {
+        const url = new URL(line, base);
+        if (!Number.isFinite(duration) || duration <= 0 || !/^https?:$/.test(url.protocol)) return null;
+        frames.push({start, date, duration, imageUrl:gap ? '' : url.href});
+        start += duration; date += duration * 1000; duration = NaN; gap = false;
+      }
+    }
+    return {frames, growing:!lines.includes('#EXT-X-ENDLIST')};
+  }
+
   function parseThumbnailManifest(body, baseUrl, parseVtt) {
     const source = body.trim();
     if (!source.startsWith('{')) return {cues: parseVtt(source, baseUrl), sprite: null};
@@ -302,6 +338,7 @@
 
   return Object.freeze({
     parseThumbnailManifest,
+    imageTrackUrl, imagePlaylist,
     playbackSeekWindow,
     resolveUiLanguage,
     allowsPlaybackRate,

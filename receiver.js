@@ -2969,6 +2969,8 @@ async function loadPendingThumbnailCues() {
 }
 
 function thumbnailCueAt(positionSeconds) {
+  const image = window.recordingPreviewAt?.(positionSeconds);
+  if (image) return image;
   let low = 0;
   let high = thumbnailCues.length - 1;
   let cue = null;

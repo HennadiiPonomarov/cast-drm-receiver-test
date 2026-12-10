@@ -30,7 +30,7 @@
   const mark = value => {
     stage = value;
     record(value || 'PLAYING');
-    if (badge) badge.textContent = 'hls.js 1.6.13 · all streams test 18' + (value ? ' · ' + value : '');
+    if (badge) badge.textContent = 'hls.js 1.6.13 · all streams test 19' + (value ? ' · ' + value : '');
   };
   function finishStartup() {
     clearTimeout(startupTimer);
@@ -56,6 +56,7 @@
     getTextTracksStyle: () => style, setTextTrackStyle: next => { style = next; },
   };
   function clear() {
+    window.recordingPreviewAt = null;
     finishStartup();
     startupHint = '';
     const previous = engine;
@@ -114,12 +115,37 @@
         }},
       } : {};
       const Loader = Hls.DefaultConfig?.loader;
+      let imagesUrl, images, fetching = false, retryAfter = 0;
+      if (recording) window.recordingPreviewAt = position => {
+        if (!imagesUrl || engine !== hls) return null;
+        const fragments = hls.levels?.[hls.currentLevel]?.details?.fragments || [];
+        const f = fragments.find(f => position >= f.start && position < f.start + f.duration);
+        const date = Number.isFinite(f?.programDateTime)
+          ? f.programDateTime + (position - f.start) * 1000
+          : data.programmeStart > 0 ? (Number(data.programmeStart) + position) * 1000 : NaN;
+        const frame = images?.frames.find(frame => Number.isFinite(frame.date) && Number.isFinite(date)
+          ? date >= frame.date && date < frame.date + frame.duration * 1000
+          : position >= frame.start && position < frame.start + frame.duration);
+        if (!frame && (!images || images.growing) && !fetching && Date.now() >= retryAfter) {
+          fetching = true;
+          fetch(imagesUrl, {credentials:'omit', cache:'no-cache'}).then(async response => {
+            if (!response.ok) return;
+            const next = SweetReceiverCore.imagePlaylist(await response.text(), response.url || imagesUrl);
+            if (engine === hls && next) images = next;
+          }).catch(() => {}).finally(() => {
+            fetching = false; retryAfter = Date.now() + 2000;
+            if (engine === hls && Number.isFinite(previewSeekPosition)) showSeekPreview(previewSeekPosition, false, null, true);
+          });
+        }
+        return frame?.imageUrl ? frame : null;
+      };
       const probe = Loader ? {pLoader: class extends Loader {
         load(ctx, config, callbacks) {
           super.load(ctx, config, {...callbacks, onSuccess: async (...args) => {
             try {
               const kind = ['manifest','level','audioTrack','subtitleTrack'].includes(ctx.type) ? ctx.type : 'playlist';
               if (typeof args[0]?.data === 'string') {
+                if (recording && kind === 'manifest') imagesUrl = SweetReceiverCore.imageTrackUrl(args[0].data, args[0].url || ctx.url);
                 const facts = moviePlaylistFacts(args[0].data);
                 record(kind + ':' + facts);
                 if (facts.includes('WV:KEYID_NO') && ['level','audioTrack'].includes(kind)) {
@@ -266,7 +292,7 @@
       const bus = transport.getCastMessageBus(ns, sdk.CastMessageBus.MessageType.JSON);
       buses.set(ns, bus); bus.onMessage = event => {
         if (event.data?.type === 'movie-test-trace-read') {
-          bus.send(event.senderId, {type:'movie-test-trace', build:18, trace:trace.slice()});
+          bus.send(event.senderId, {type:'movie-test-trace', build:19, trace:trace.slice()});
         } else fn(event);
       };
     },
