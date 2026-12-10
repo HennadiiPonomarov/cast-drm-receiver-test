@@ -99,6 +99,7 @@ test('movie receiver handles Cast LOAD with Widevine, bookmark and clear replace
   player.levels = [{height:144},{height:240},{height:360}];
   player.handlers.manifest();
   assert.equal(player.startLevel,1);
+  assert.equal(player.config.useMediaCapabilities,undefined);
   assert.equal(player.loadLevel,1);
   assert.equal(player.config.audioPreference.name,'English');
   assert.equal(player.config.subtitlePreference.name,'Polski');
@@ -130,11 +131,13 @@ test('movie receiver handles Cast LOAD with Widevine, bookmark and clear replace
   load({contentKey:'film',maxHeight:-1});
   assert.equal(player.config.startLevel,-1);
   assert.equal(player.config.testBandwidth,false);
+  assert.equal(player.config.useMediaCapabilities,false);
   assert.equal(player.config.abrEwmaDefaultEstimate,6800000);
   assert.equal(player.loadLevel,undefined);
   player.handlers.buffered(null,{frag:{type:'main',sn:2,stats:{bwEstimate:9000000}}});
   load({contentKey:'other-film',maxHeight:-1});
   assert.equal(player.config.testBandwidth,true);
+  assert.equal(player.config.useMediaCapabilities,false);
   assert.equal(player.config.abrEwmaDefaultEstimate,undefined);
   Hls.DefaultConfig = {loader:class {
     load(ctx, config, callbacks) { return callbacks.onSuccess({data:ctx.fixture}); }

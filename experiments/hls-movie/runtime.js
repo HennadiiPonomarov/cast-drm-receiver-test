@@ -30,7 +30,7 @@
   let startupTimer, stage, startupHint;
   let qualityLimit = 'Auto', measuredSize = '', ladderInfo = '';
   function drawBadge() {
-    if (badge) badge.textContent = 'hls.js 1.6.13 · all streams test 28' +
+    if (badge) badge.textContent = 'hls.js 1.6.13 · all streams test 29' +
       (stage ? ' · ' + stage : '') + (measuredSize ? ' · ' + qualityLimit + ' → ' + measuredSize : '') +
       (ladderInfo ? ' · ' + ladderInfo : '');
   }
@@ -205,7 +205,9 @@
       const startPosition = !live && Number.isFinite(request.currentTime) && request.currentTime >= 0
         ? request.currentTime : recording ? 0 : -1;
       const hls = new Hls({...drm, ...probe, startPosition,
-        ...(!(data.maxHeight > 0) && {startLevel:-1, testBandwidth:!warmEstimate,
+        // Some TV receivers play HD manually but report it unsupported to the
+        // optional ABR decodingInfo probe. Keep MSE codec and DRM checks intact.
+        ...(!(data.maxHeight > 0) && {useMediaCapabilities:false, startLevel:-1, testBandwidth:!warmEstimate,
           ...(warmEstimate && {abrEwmaDefaultEstimate:warmEstimate})}),
         ...(replacementTracks?.audio && {audioPreference:replacementTracks.audio}),
         ...(replacementTracks?.subtitle && {subtitlePreference:replacementTracks.subtitle}),
@@ -352,7 +354,7 @@
       const bus = transport.getCastMessageBus(ns, sdk.CastMessageBus.MessageType.JSON);
       buses.set(ns, bus); bus.onMessage = event => {
         if (event.data?.type === 'movie-test-trace-read') {
-          bus.send(event.senderId, {type:'movie-test-trace', build:28, trace:trace.slice()});
+          bus.send(event.senderId, {type:'movie-test-trace', build:29, trace:trace.slice()});
         } else fn(event);
       };
     },
