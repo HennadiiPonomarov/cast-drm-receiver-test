@@ -78,7 +78,7 @@
     const maxHeight = Number(playback.maxHeight);
     return {
       // Applies only to the HLS parser, including loads without sender metadata.
-      manifest: {hls: {sequenceMode: false}},
+      manifest: {hls: {sequenceMode: true}},
       // CAF reuses its Shaka player. A new factory identity also replaces the
       // ABR manager, so replacement loads cannot reuse its old variant list.
       abrFactory: () => createAbrManager(),

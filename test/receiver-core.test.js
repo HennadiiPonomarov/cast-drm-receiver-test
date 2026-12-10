@@ -84,10 +84,10 @@ test('explicitly removes the previous height restriction when returning to auto'
   }
 });
 
-test('all loads use embedded timestamps for HLS without changing the DASH parser', () => {
+test('all loads use sequence mode for HLS without changing the DASH parser', () => {
   for (const contentKind of ['movie', 'series', 'live', 'recording', undefined]) {
     const {manifest} = createShakaPlaybackConfig({contentKind}, () => ({}));
-    assert.deepEqual(manifest, {hls: {sequenceMode: false}});
+    assert.deepEqual(manifest, {hls: {sequenceMode: true}});
   }
 });
 
