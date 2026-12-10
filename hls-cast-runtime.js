@@ -46,18 +46,34 @@
     loading = true;
     const request = intercept.get('LOAD')(event.data);
     current = request;
-    const data = (request.media.customData || request.customData || {}).sweetPlayback || {};
+    const unpack = value => value?.sweetPlayback || value || {};
+    const data = {...unpack(request.customData), ...unpack(request.media.customData)};
     const url = request.media.contentUrl || request.media.contentId;
     if (data.manifestType === 'DASH' || /dash\+xml/i.test(request.media.contentType || '') ||
         /\.mpd(?:[?#]|$)/i.test(url)) return fail('DASH_NOT_SUPPORTED');
     if (!window.Hls?.isSupported()) return fail('HLS_NOT_SUPPORTED');
     try {
-      const drm = data.licenseUrl ? {emeEnabled:true, drmSystems:{
-        'com.widevine.alpha':{licenseUrl:data.licenseUrl},
-      }} : {};
+      if (!data.licenseUrl && (data.protectionSystem === 'WIDEVINE' || data.drm?.type === 'DRM_WIDEVINE')) {
+        return fail('WIDEVINE_LICENSE_MISSING');
+      }
+      const drm = data.licenseUrl ? {
+        emeEnabled: true,
+        requireKeySystemAccessOnStart: true,
+        drmSystems: {'com.widevine.alpha': {
+          licenseUrl: data.licenseUrl,
+          ...(data.certificateUrl ? {serverCertificateUrl: data.certificateUrl} : {}),
+        }},
+      } : {};
       const hls = new Hls({...drm, startPosition: !data.isLive && request.currentTime > 0 ? request.currentTime : -1});
       engine = hls;
-      hls.on(Hls.Events.ERROR, (_, e) => { if (engine === hls && e.fatal) fail(e.details || 'HLS_ERROR'); });
+      hls.on(Hls.Events.ERROR, (_, e) => {
+        if (engine !== hls || !e.fatal) return;
+        // Only expose standard exception names, never URLs, headers or license payloads.
+        const cause = e.error?.name;
+        const named = ['NotSupportedError', 'InvalidStateError', 'QuotaExceededError',
+          'NotAllowedError', 'OperationError', 'TypeError'].includes(cause);
+        fail(e.details === 'keySystemNoKeys' && named ? e.details + ':' + cause : e.details || 'HLS_ERROR');
+      });
       hls.on(Hls.Events.MEDIA_ATTACHED, () => { if (engine === hls) hls.loadSource(url); });
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
         if (engine !== hls) return;
