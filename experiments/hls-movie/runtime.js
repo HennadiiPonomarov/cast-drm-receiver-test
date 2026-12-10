@@ -29,7 +29,7 @@
   const mark = value => {
     stage = value;
     record(value || 'PLAYING');
-    if (badge) badge.textContent = 'hls.js 1.6.13 · all streams test 13' + (value ? ' · ' + value : '');
+    if (badge) badge.textContent = 'hls.js 1.6.13 · all streams test 14' + (value ? ' · ' + value : '');
   };
   function finishStartup() {
     clearTimeout(startupTimer);
@@ -232,6 +232,12 @@
   video.addEventListener('canplay', () => { if (engine) emit('BUFFERING',{isBuffering:false}); });
   video.addEventListener('ended', () => { if (engine) emit('MEDIA_FINISHED',{endedReason:'END_OF_STREAM',currentMediaTime:video.currentTime}); });
   const defaultStop = media.onStop.bind(media);
+  const defaultSeek = media.onSeek?.bind(media);
+  if (defaultSeek) media.onSeek = event => {
+    defaultSeek(event);
+    if (engine && Number.isFinite(event.data?.currentTime))
+      emit('REQUEST_SEEK', {requestData:event.data});
+  };
   media.onStop = event => { clear(); defaultStop(event); emit('REQUEST_STOP'); };
   const manager = {
     isLoadingTracks: () => loading,
@@ -251,7 +257,7 @@
       const bus = transport.getCastMessageBus(ns, sdk.CastMessageBus.MessageType.JSON);
       buses.set(ns, bus); bus.onMessage = event => {
         if (event.data?.type === 'movie-test-trace-read') {
-          bus.send(event.senderId, {type:'movie-test-trace', build:13, trace:trace.slice()});
+          bus.send(event.senderId, {type:'movie-test-trace', build:14, trace:trace.slice()});
         } else fn(event);
       };
     },

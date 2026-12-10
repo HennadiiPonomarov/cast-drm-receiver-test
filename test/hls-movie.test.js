@@ -12,6 +12,7 @@ test('movie receiver handles Cast LOAD with Widevine, bookmark and clear replace
   class MediaManager {
     constructor() { media = this; }
     onStop() {}
+    onSeek(event) { this.seekTarget = event.data.currentTime; }
     sendLoadError(_, {code}) { failure = code; }
   }
   class Hls {
@@ -81,6 +82,11 @@ test('movie receiver handles Cast LOAD with Widevine, bookmark and clear replace
   events.durationchange();
   assert.deepEqual(updates, [[6885,true]]);
   const mgr = cast.framework.CastReceiverContext.getInstance().getPlayerManager();
+  let preview;
+  mgr.addEventListener('REQUEST_SEEK',e => {preview=e.requestData.currentTime;});
+  media.onSeek({data:{currentTime:242}});
+  assert.equal(media.seekTarget,242);
+  assert.equal(preview,242);
   load({contentKey:'film', maxHeight:-1});
   const original = player;
   original.levels = [{height:360},{height:720}];

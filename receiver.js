@@ -3756,6 +3756,10 @@ function previewRemoteSeek(direction) {
     seekPreviewFrame = requestAnimationFrame(() => {
       seekPreviewFrame = null;
       showSeekPreview(pendingSeek, false, range);
+      if (Number.isFinite(pendingSeek)) sendReceiverMessage({
+        type:'receiver-seek-preview', contentKey:currentPresentation.contentKey,
+        loadId:currentPresentation.loadId, positionMs:Math.round(pendingSeek * 1000),
+      });
     });
   }
   seekCommitTimer = clearTimer(seekCommitTimer);
@@ -4599,7 +4603,7 @@ context.addCustomMessageListener(TRACKS_CHANNEL, event => {
         scheduleControlsHide(1800);
       } else {
         showPause(true);
-        showSeekPreview(Number(message.positionMs) / 1000);
+        showSeekPreview(Number(message.positionMs) / 1000, true);
       }
     } else if (message?.type === 'show-options' && usesCustomControls()) {
       showPause();
