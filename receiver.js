@@ -1816,12 +1816,14 @@ function setControlsFocus(area, selection = controlSelection) {
   renderControlsFocus();
 }
 
+function receiverSeekWindow() {
+  return receiverCore.playbackSeekWindow(currentPresentation, playerManager.getDurationSec(),
+    currentPresentation?.isRecording ? receiverVideo()?.seekable : null, playerManager.getCurrentTimeSec());
+}
+
 function updateControlAvailability() {
-  const duration = playerManager.getDurationSec();
   const isLive = Boolean(currentPresentation?.isLive);
-  const seekable = !isLive
-    && Number.isFinite(duration)
-    && duration > 0;
+  const seekable = Boolean(receiverSeekWindow());
   const availability = {
     rewind: seekable,
     play: true,
@@ -1916,7 +1918,7 @@ function scheduleControlsHide(delay = 2800) {
   }, delay);
 }
 
-function updatePauseProgress(positionOverride = null, durationOverride = null) {
+function updatePauseProgress(positionOverride = null, range = receiverSeekWindow()) {
   const isLive = Boolean(currentPresentation?.isLive);
   const hasPositionOverride = positionOverride !== null
     && Number.isFinite(Number(positionOverride));
@@ -1933,19 +1935,17 @@ function updatePauseProgress(positionOverride = null, durationOverride = null) {
       : (previewSeekPosition !== null && Number.isFinite(Number(previewSeekPosition))
         ? Number(previewSeekPosition)
         : actualPosition));
-  const duration = durationOverride !== null && Number.isFinite(Number(durationOverride))
-    ? Number(durationOverride)
-    : playerManager.getDurationSec();
-  const boundedDuration = !isLive && Number.isFinite(duration) && duration > 0
-    ? duration
-    : 0;
+  const boundedDuration = range ? range.end - range.start : 0;
+  if (!isLive && pauseTimelineElement && pauseTimelineElement.hidden === Boolean(range)) {
+    updateControlAvailability();
+  }
   const liveStart = Number(currentPresentation?.programmeStart) || 0;
   const liveEnd = Number(currentPresentation?.programmeEnd) || 0;
   const liveNow = Date.now() / 1000;
   const percentage = isLive && liveEnd > liveStart
     ? Math.max(0, Math.min(100, ((liveNow - liveStart) / (liveEnd - liveStart)) * 100))
     : (boundedDuration > 0
-      ? Math.max(0, Math.min(100, (position / boundedDuration) * 100))
+      ? Math.max(0, Math.min(100, ((position - range.start) / boundedDuration) * 100))
       : 0);
   const roundedPercentage = Math.round(percentage * 10) / 10;
   const timeLabel = isLive
@@ -1953,7 +1953,7 @@ function updatePauseProgress(positionOverride = null, durationOverride = null) {
     : (boundedDuration > 0 ? formatTimelineTime(position) : presentationBadge());
   const durationLabel = isLive
     ? ''
-    : (boundedDuration > 0 ? formatTimelineTime(boundedDuration) : '');
+    : (boundedDuration > 0 ? formatTimelineTime(range.end) : '');
   const renderKey = [
     roundedPercentage,
     isLive,
@@ -3041,7 +3041,7 @@ function renderThumbnailCue(cue) {
   return false;
 }
 
-function showSeekPreview(positionSeconds, autoHide = false, durationOverride = null, refreshOnly = false) {
+function showSeekPreview(positionSeconds, autoHide = false, rangeOverride = null, refreshOnly = false) {
   if (!usesCustomControls()) {
     return;
   }
@@ -3056,10 +3056,8 @@ function showSeekPreview(positionSeconds, autoHide = false, durationOverride = n
     seekPreviewTimer = clearTimer(seekPreviewTimer);
     if (autoHide) seekPreviewTimer = setTimeout(hideSeekPreview, 1300);
   }
-  const duration = durationOverride !== null && Number.isFinite(Number(durationOverride))
-    ? Number(durationOverride)
-    : playerManager.getDurationSec();
-  updatePauseProgress(position, duration);
+  const range = rangeOverride || receiverSeekWindow();
+  updatePauseProgress(position, range);
   if (seekTimeElement) {
     seekTimeElement.textContent = formatTimelineTime(position);
   }
@@ -3069,8 +3067,8 @@ function showSeekPreview(positionSeconds, autoHide = false, durationOverride = n
       seekPreviewElement.classList.remove('visible');
       return;
     }
-    if (Number.isFinite(duration) && duration > 0) {
-      const ratio = Math.max(0, Math.min(1, position / duration));
+    if (range) {
+      const ratio = Math.max(0, Math.min(1, (position - range.start) / (range.end - range.start)));
       const timelineBounds = timelineBoundsCache;
       if (timelineBounds?.width > 0) {
         const previewHalfWidth = (SEEK_PREVIEW_WIDTH / 2) + 12;
@@ -3687,30 +3685,31 @@ function seekStepSeconds() {
 }
 
 function previewRemoteSeek(direction) {
-  const duration = playerManager.getDurationSec();
-  if (!Number.isFinite(duration) || duration <= 0) {
+  const range = receiverSeekWindow();
+  if (!range) {
     return;
   }
   // The new gesture owns pendingSeek immediately, including its debounce
   // window. The previous request's settle timeout must not erase that target.
   seekSettleTimer = clearTimer(seekSettleTimer);
   const current = pendingSeek === null ? playerManager.getCurrentTimeSec() : pendingSeek;
-  pendingSeek = Math.max(0, Math.min(duration, current + (direction * seekStepSeconds())));
+  pendingSeek = Math.max(range.start, Math.min(range.end, current + (direction * seekStepSeconds())));
   if (!controlsAreVisible()) {
     showPause();
   }
   if (seekPreviewFrame === null) {
     seekPreviewFrame = requestAnimationFrame(() => {
       seekPreviewFrame = null;
-      showSeekPreview(pendingSeek, false, duration);
+      showSeekPreview(pendingSeek, false, range);
     });
   }
   seekCommitTimer = clearTimer(seekCommitTimer);
   seekCommitTimer = setTimeout(() => {
     const target = pendingSeek;
     seekCommitTimer = null;
-    if (Number.isFinite(target)) {
-      playerManager.seek(target);
+    const latest = receiverSeekWindow();
+    if (latest && Number.isFinite(target)) {
+      playerManager.seek(Math.max(latest.start, Math.min(latest.end, target)));
     }
     scheduleControlsHide();
     seekSettleTimer = clearTimer(seekSettleTimer);

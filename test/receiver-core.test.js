@@ -12,7 +12,22 @@ const {
   shouldNotifyPlaybackEnded,
   messageMatchesPlayback,
   recordingClockEpoch,
+  playbackSeekWindow,
 } = require('../receiver-core.js');
+
+test('growing recording uses its currently seekable part, not scheduled duration', () => {
+  const recording = {isRecording: true, programmeEnd: 3600};
+  let edge = 600;
+  const ranges = {length: 1, start: () => 40, end: () => edge};
+  for (const duration of [Infinity, NaN, 3600]) {
+    assert.deepEqual(playbackSeekWindow(recording, duration, ranges, 570, 700), {start: 40, end: 600});
+  }
+  edge += 30;
+  assert.deepEqual(playbackSeekWindow(recording, Infinity, ranges, 600, 730), {start: 40, end: 630});
+  assert.equal(playbackSeekWindow(recording, Infinity, null, 0, 700), null);
+  assert.deepEqual(playbackSeekWindow(recording, 3595, ranges, 200, 4000), {start: 0, end: 3595});
+  assert.equal(playbackSeekWindow({isLive: true}, Infinity, ranges, 200), null);
+});
 
 test('recording clock uses EPG start plus media position or actual duration', () => {
   const start = Date.UTC(2026, 11, 3, 10, 0) / 1000;

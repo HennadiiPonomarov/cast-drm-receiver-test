@@ -242,6 +242,24 @@
     return Number.isFinite(new Date(epoch * 1000).getTime()) ? epoch : null;
   }
 
+  function playbackSeekWindow(presentation, duration, ranges, position, now = Date.now() / 1000) {
+    if (presentation?.isLive) return null;
+    const finite = Number.isFinite(duration) && duration > 0;
+    if (presentation?.isRecording && (!finite || presentation.programmeEnd > now)) {
+      // A growing archive may have no finite duration. Only advertise time
+      // the media element can actually seek to, not the scheduled EPG end.
+      let nearest = null, distance = Infinity;
+      for (let i = 0; i < (ranges?.length || 0); i++) {
+        const start = ranges.start(i), end = ranges.end(i);
+        if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
+        const gap = Math.max(start - position, position - end, 0);
+        if (!nearest || gap < distance) { nearest = {start, end}; distance = gap; }
+      }
+      return nearest;
+    }
+    return finite ? {start: 0, end: duration} : null;
+  }
+
   function trackIdOrNone(value) {
     if (typeof value !== 'number'
         && (typeof value !== 'string' || value.trim() === '')) return -1;
@@ -267,6 +285,7 @@
   }
 
   return Object.freeze({
+    playbackSeekWindow,
     resolveUiLanguage,
     allowsPlaybackRate,
     findReceiverVideo,
