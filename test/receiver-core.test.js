@@ -84,6 +84,17 @@ test('explicitly removes the previous height restriction when returning to auto'
   }
 });
 
+test('limits embedded-timestamp trial to Home Alone HLS and resets on replacement', () => {
+  for (const [contentKey, manifestType, expected] of [
+    ['movie:24683', 'HLS', false], ['channel:24683', 'HLS', undefined],
+    ['movie:42', 'HLS', undefined], ['movie:24683', 'DASH', undefined],
+  ]) {
+    const {manifest} = createShakaPlaybackConfig({contentKey, manifestType}, () => ({}));
+    assert.ok(Object.hasOwn(manifest.hls, 'sequenceMode'));
+    assert.equal(manifest.hls.sequenceMode, expected);
+  }
+});
+
 test('shows quality selection only for multiple distinct video heights', () => {
   assert.equal(hasMultipleVideoQualities([
     {maxHeight: -1, label: 'Auto'},
