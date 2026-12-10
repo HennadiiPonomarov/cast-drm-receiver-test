@@ -269,6 +269,17 @@
     return finite ? {start: 0, end: duration} : null;
   }
 
+  function remoteSeekDirection(key, eventCode, code) {
+    if (key === 'MediaRewind' || eventCode === 'MediaRewind' || code === 412) return -1;
+    if (key === 'MediaFastForward' || eventCode === 'MediaFastForward' || code === 417) return 1;
+    return 0;
+  }
+
+  function seekHasSettled(target, commitPending, actual) {
+    return !commitPending && Number.isFinite(target) && Number.isFinite(actual)
+      && Math.abs(actual - target) < 2.5;
+  }
+
   function trackIdOrNone(value) {
     if (typeof value !== 'number'
         && (typeof value !== 'string' || value.trim() === '')) return -1;
@@ -380,6 +391,8 @@
     parseThumbnailManifest,
     imageTrackUrl, imagePlaylist,
     playbackSeekWindow,
+    remoteSeekDirection,
+    seekHasSettled,
     normalizePlaybackSettings,
     resolveUiLanguage,
     allowsPlaybackRate,

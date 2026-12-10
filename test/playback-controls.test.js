@@ -1,7 +1,21 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { allowsPlaybackRate, applyPlaybackRate, findReceiverVideo,
-  pictureObjectFit, resolveRequestedRate } = require('../receiver-core.js');
+  pictureObjectFit, resolveRequestedRate, remoteSeekDirection, seekHasSettled } = require('../receiver-core.js');
+
+test('dedicated remote seek buttons do not consume ordinary navigation keys', () => {
+  for (const [key,code,id,dir] of [['MediaRewind','',0,-1],['','MediaFastForward',0,1],
+    ['Unidentified','',412,-1],['Unidentified','',417,1],['ArrowLeft','ArrowLeft',37,0],
+    ['MediaPlayPause','',179,0]]) assert.equal(remoteSeekDirection(key,code,id),dir);
+});
+
+test('a clock tick near the archive boundary cannot acknowledge an unsent seek', () => {
+  assert.equal(seekHasSettled(0,true,1),false);
+  assert.equal(seekHasSettled(600,true,599),false);
+  assert.equal(seekHasSettled(0,false,0),true);
+  assert.equal(seekHasSettled(600,false,540),false);
+  assert.equal(seekHasSettled(null,false,0),false);
+});
 
 test('only movies, series and recordings accept a non-normal requested rate', () => {
   for (const contentKind of ['movie', 'series', 'recording']) {

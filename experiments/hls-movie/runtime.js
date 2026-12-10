@@ -5,6 +5,8 @@
   const root = host.attachShadow({mode:'open'});
   const video = document.createElement('video');
   video.playsInline = true;
+  video.controls = false;
+  video.tabIndex = -1;
   video.style.cssText = 'width:100%;height:100%;object-fit:contain';
   root.append(video);
   host.getMediaElement = () => video;
@@ -19,7 +21,8 @@
   let lastBandwidthSample = null;
   let replacementTracks = null;
   let subtitlesOff = false;
-  const playbackData = r => r?.media?.customData?.sweetPlayback || r?.customData?.sweetPlayback || r?.media?.customData || {};
+  const unpack = value => value?.sweetPlayback || value || {};
+  const playbackData = r => ({...unpack(r?.customData), ...unpack(r?.media?.customData)});
   const preference = t => t && (t.name || t.lang) ? {name:t.name, lang:t.lang, assocLang:t.assocLang} : undefined;
   const badge = document.querySelector('#receiver-build');
   const trace = [];
@@ -30,7 +33,7 @@
   let startupTimer, stage, startupHint;
   let qualityLimit = 'Auto', measuredSize = '', ladderInfo = '';
   function drawBadge() {
-    if (badge) badge.textContent = 'hls.js 1.6.13 · all streams test 30' +
+    if (badge) badge.textContent = 'hls.js 1.6.13 · all streams test 31' +
       (stage ? ' · ' + stage : '') + (measuredSize ? ' · ' + qualityLimit + ' → ' + measuredSize : '') +
       (ladderInfo ? ' · ' + ladderInfo : '');
   }
@@ -118,8 +121,7 @@
     catch (_) { return fail('CAST_LOAD_INIT_FAILED'); }
     if (!request?.media) return fail('CAST_MEDIA_MISSING');
     current = request;
-    const unpack = value => value?.sweetPlayback || value || {};
-    const data = {...unpack(request.customData), ...unpack(request.media.customData)};
+    const data = playbackData(request);
     qualityLimit = data.maxHeight > 0 ? data.maxHeight + 'p' : 'Auto';
     const recording = data.isRecording === true || data.contentKind === 'recording';
     const live = !recording && (data.isLive === true || data.contentKind === 'live' || request.media.streamType === 'LIVE');
@@ -146,6 +148,7 @@
         }},
       } : {};
       const Loader = Hls.DefaultConfig?.loader;
+      const repairedPlaylists = new Map();
       let imagesUrl, images, fetching = false, retryAfter = 0;
       if (recording) window.recordingPreviewAt = position => {
         if (!imagesUrl || engine !== hls) return null;
@@ -193,11 +196,22 @@
                 const facts = moviePlaylistFacts(args[0].data);
                 record(kind + ':' + facts);
                 if (facts.includes('WV:KEYID_NO') && ['level','audioTrack'].includes(kind)) {
-                  const guard = new AbortController();
-                  const timeout = setTimeout(() => guard.abort(), 5000);
-                  try { args[0].data = await movieRepairPlaylist(args[0].data, args[0].url || ctx.url,
-                    step => record(kind + ':' + step), guard.signal); }
-                  finally { clearTimeout(timeout); }
+                  const source = args[0].data, base = args[0].url || ctx.url;
+                  const cached = repairedPlaylists.get(base);
+                  if (cached && cached.source === source) {
+                    args[0].data = cached.result;
+                  } else {
+                    const guard = new AbortController();
+                    const timeout = setTimeout(() => guard.abort(), 5000);
+                    try {
+                      const result = await movieRepairPlaylist(source, base, step => record(kind + ':' + step), guard.signal);
+                      args[0].data = result;
+                      if (result !== source && source.length + result.length <= 512 * 1024) {
+                        if (repairedPlaylists.size >= 8) repairedPlaylists.delete(repairedPlaylists.keys().next().value);
+                        repairedPlaylists.set(base, {source, result});
+                      }
+                    } finally { clearTimeout(timeout); }
+                  }
                 }
               }
             } catch (_) { record('PLAYLIST_PROBE_FAILED'); }
@@ -306,7 +320,9 @@
   function reportDuration() {
     const seconds = video.duration;
     if (!current || !engine || !Number.isFinite(seconds) || seconds <= 0 ||
-        Math.abs(seconds - reportedDuration) < 0.1 || current.media.streamType === 'LIVE') return;
+        Math.abs(seconds - reportedDuration) < 0.1) return;
+    const data = playbackData(current);
+    if (current.media.streamType === 'LIVE' && data.contentKind !== 'recording' && data.isRecording !== true) return;
     const info = media.getMediaInformation?.();
     if (!info || info.contentId !== current.media.contentId) return;
     // MSE may acquire its real duration after the first MEDIA_STATUS.
@@ -362,7 +378,7 @@
       const bus = transport.getCastMessageBus(ns, sdk.CastMessageBus.MessageType.JSON);
       buses.set(ns, bus); bus.onMessage = event => {
         if (event.data?.type === 'movie-test-trace-read') {
-          bus.send(event.senderId, {type:'movie-test-trace', build:30, trace:trace.slice()});
+          bus.send(event.senderId, {type:'movie-test-trace', build:31, trace:trace.slice()});
         } else fn(event);
       };
     },

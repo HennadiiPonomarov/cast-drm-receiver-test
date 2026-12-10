@@ -8,7 +8,7 @@ test('movie receiver handles Cast LOAD with Widevine, bookmark and clear replace
   const events = {};
   const video = {style: {}, play:async () => {}, addEventListener(k,fn) {events[k]=fn;}};
   const host = {attachShadow: () => ({append() {}})};
-  let media, player, failure, timeout;
+  let media, player, failure, timeout, repairs = 0;
   class MediaManager {
     constructor() { media = this; }
     onStop() {}
@@ -28,6 +28,8 @@ test('movie receiver handles Cast LOAD with Widevine, bookmark and clear replace
   const cast = {receiver:{CastReceiverManager:{getInstance: () => ({})}, MediaManager}};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../experiments/hls-movie/runtime.js'), 'utf8'), {
     Hls, setTimeout: fn => { timeout = fn; return 1; }, clearTimeout: () => { timeout = null; },
+    AbortController, moviePlaylistFacts: () => 'WV:KEYID_NO',
+    movieRepairPlaylist: async source => { repairs++; return source + '-prepared'; },
     window:{Hls, cast, addEventListener() {}}, document:{querySelector: () => host, createElement: () => video},
   });
   cast.framework.CastReceiverContext.getInstance().getPlayerManager().setMessageInterceptor('LOAD', r => r);
@@ -148,4 +150,21 @@ test('movie receiver handles Cast LOAD with Widevine, bookmark and clear replace
   player.levels = [{height:240}];
   player.handlers.manifest();
   assert.match(host.textContent,/SRC:240\/720 HLS:240$/);
+  const audioPlaylist = fixture => new Promise(resolve => new player.config.pLoader().load(
+    {type:'audioTrack', url:'https://example.test/a.m3u8', fixture}, {}, {onSuccess:r => resolve(r.data)}));
+  assert.equal(await audioPlaylist('one'),'one-prepared');
+  assert.equal(await audioPlaylist('one'),'one-prepared');
+  assert.equal(repairs,1);
+  assert.equal(await audioPlaylist('two'),'two-prepared');
+  assert.equal(repairs,2);
+  load({contentKey:'recording-b',contentKind:'recording'}, 42, 'LIVE');
+  assert.equal(await audioPlaylist('two'),'two-prepared');
+  assert.equal(repairs,3);
+  video.duration = 900;
+  events.loadedmetadata();
+  assert.deepEqual(updates.at(-1),[900,true]);
+  load({contentKind:'live'}, 0, 'LIVE');
+  video.duration = 1200;
+  events.loadedmetadata();
+  assert.deepEqual(updates.at(-1),[900,true]);
 });

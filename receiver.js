@@ -3950,6 +3950,18 @@ function handleReceiverKey(event) {
   const back = isBackKeyEvent(event);
   const playPause = key === 'MediaPlayPause' || code === 179;
   const stop = key === 'MediaStop' || code === 86 || code === 178 || code === 413;
+  const seekKey = receiverCore.remoteSeekDirection(key, eventCode, code);
+  if (seekKey && usesCustomControls() && currentPresentation && !playbackStopped &&
+      !playbackEnded && !playbackHasError && receiverSeekWindow()) {
+    handledNavigationKeys.add(physicalKey(event));
+    consumeRemoteKey(event);
+    if (!isOptionsVisible()) {
+      showPause(false);
+      setControlsFocus('timeline');
+      previewRemoteSeek(seekKey);
+    }
+    return;
+  }
 
   if (!(left || right || up || down || enter || back || playPause || stop)) {
     return;
@@ -4626,7 +4638,7 @@ if (cast.framework.events.EventType.TIME_UPDATE) {
     }
     if (pendingSeek !== null) {
       const actualPosition = playerManager.getCurrentTimeSec();
-      if (Number.isFinite(actualPosition) && Math.abs(actualPosition - pendingSeek) < 2.5) {
+      if (receiverCore.seekHasSettled(pendingSeek, seekCommitTimer !== null, actualPosition)) {
         pendingSeek = null;
         seekSettleTimer = clearTimer(seekSettleTimer);
         hideSeekPreview();
