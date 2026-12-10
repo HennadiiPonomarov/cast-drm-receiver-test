@@ -4676,7 +4676,10 @@ context.addCustomMessageListener(TRACKS_CHANNEL, event => {
         }, 12000);
         if (!wasHeld) showPause(false);
       } else if (wasHeld) {
-        hideSeekPreview();
+        // RELEASE and media SEEK travel separately. Don't paint the old clock
+        // between them; REQUEST_SEEK will refresh the preview at the target.
+        seekPreviewTimer = clearTimer(seekPreviewTimer);
+        seekPreviewTimer = setTimeout(hideSeekPreview, 1300);
         scheduleControlsHide();
       }
     } else if (message?.type === 'seek-preview' && usesCustomControls()) {
