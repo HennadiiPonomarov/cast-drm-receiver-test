@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><title>Cast · hls.js test</title>
+<style>body{margin:0;background:#101820;color:white;font:22px system-ui}video{width:100vw;height:100vh}output{position:absolute;top:3%;left:3%;background:#102028df;padding:.5em}</style>
+<video playsinline></video><output>Загрузка hls.js…</output>
+<script crossorigin="anonymous" integrity="sha384-cciJ0zi8d1uMKC2zJd7jvPY4HQt7W4ByUI/FlMkltvBi31aW61rcpVBhpmW8/NwX" src="https://cdn.jsdelivr.net/npm/hls.js@1.7.3/dist/hls.min.js"></script>
+<script>
+const preview = new URLSearchParams(location.search).has('preview');
+const video = document.querySelector('video');
+const status = document.querySelector('output');
+const show = text => { status.textContent = text; };
+function startDemo() {
+  if (!window.Hls || !Hls.isSupported()) return show('hls.js недоступен на этом устройстве');
+  video.controls = preview;
+  video.muted = preview;
+  const player = new Hls();
+  const start = performance.now();
+  video.addEventListener('playing', () => show('hls.js ' + Hls.version + ' · воспроизведение через ' +
+      ((performance.now() - start) / 1000).toFixed(1) + ' с'), {once:true});
+  player.on(Hls.Events.ERROR, (_, event) => {
+    if (event.fatal) { show('Ошибка hls.js: ' + event.details); player.destroy(); }
+  });
+  player.on(Hls.Events.MEDIA_ATTACHED, () => player.loadSource('https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8'));
+  player.on(Hls.Events.MANIFEST_PARSED, () => video.play().catch(e => show('Не удалось начать: ' + e.name)));
+  player.attachMedia(video);
+  window.addEventListener('pagehide', () => player.destroy(), {once:true});
+}
+if (preview) startDemo();
+else {
+  const sdk = document.createElement('script');
+  sdk.src = 'https://www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js';
+  sdk.onerror = () => show('Не загрузился Cast SDK');
+  sdk.onload = () => {
+    const ctx = cast.framework.CastReceiverContext.getInstance();
+    ctx.addEventListener(cast.framework.system.EventType.READY, startDemo);
+    ctx.start({skipPlayersLoad:true, mediaElement:video});
+  };
+  document.head.appendChild(sdk);
+}
+</script></html>

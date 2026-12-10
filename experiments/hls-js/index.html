@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><title>Проверка Cast · hls.js</title>
+<h1>Проверка hls.js</h1>
+<p><a href="receiver.html?preview">Проверить видео в браузере</a></p>
+<p>Для ТВ зарегистрируйте receiver.html как отдельный Custom Web Receiver. Не меняйте адрес рабочего приложения.</p>
+<label>Тестовый Cast App ID <input id="app" maxlength="8"></label>
+<button id="launch" disabled>Запустить на ТВ</button><p id="result"></p>
+<script>
+window.__onGCastApiAvailable = available => {
+  document.querySelector('#launch').disabled = !available;
+};
+document.querySelector('#launch').onclick = async () => {
+  const id = document.querySelector('#app').value.trim().toUpperCase();
+  const result = document.querySelector('#result');
+  if (!/^[0-9A-F]{8}$/.test(id)) { result.textContent = 'Введите 8 символов тестового App ID'; return; }
+  try {
+    const ctx = cast.framework.CastContext.getInstance();
+    ctx.setOptions({receiverApplicationId:id, autoJoinPolicy:chrome.cast.AutoJoinPolicy.PAGE_SCOPED});
+    await ctx.requestSession();
+    result.textContent = 'Подключено. Результат теста появится на ТВ.';
+  } catch (e) { result.textContent = 'Не удалось подключиться: ' + String(e); }
+};
+</script>
+<script src="https://www.gstatic.com/cv/js/sender/v1/cast_sender.js?loadCastFramework=1"></script></html>
