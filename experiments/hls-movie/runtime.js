@@ -54,6 +54,16 @@
   }
   const badge = document.querySelector('#receiver-build');
   const trace = [];
+  // Keep the last failure even if Chrome was closed and the receiver restarts.
+  const diagKey = 'sweet-cast-diag-v1';
+  const diag = [];
+  function note(label) {
+    if (diag.length >= 64) diag.shift();
+    diag.push({t:Date.now(), label});
+  }
+  function lastFailure() {
+    try { return JSON.parse(localStorage.getItem(diagKey) || '[]'); } catch (_) { return []; }
+  }
   function record(label) {
     if (trace.length >= 96) trace.shift();
     trace.push({t: Date.now(), label});
@@ -198,10 +208,32 @@
         return fail('WIDEVINE_LICENSE_MISSING');
       }
       const byTrack = new WeakMap();
+      const observedSessions = new WeakSet(), observedRequests = new WeakSet();
+      let requestNumber = 0;
+      note('LOAD');
       let sawLicense = false, firstDrmError, firstException;
       const drm = data.licenseUrl ? {
         licenseXhrSetup(xhr, _url, context) {
           sawLicense = true;
+          const session = context?.mediaKeysSession;
+          if (session && !observedSessions.has(session)) {
+            observedSessions.add(session);
+            // The first message already fired before XHR setup; never infer its type.
+            session.addEventListener?.('message', e => {
+              if (['license-request','license-renewal','license-release'].includes(e.messageType)) note('DRM_MSG:'+e.messageType);
+            });
+            session.addEventListener?.('keystatuseschange', () => {
+              const states = new Set();
+              session.keyStatuses?.forEach?.(s => states.add(['usable','expired','released','output-restricted','output-downscaled','status-pending','internal-error'].includes(s) ? s : 'other'));
+              note('DRM_KEYS:'+Array.from(states).sort().join(','));
+            });
+          }
+          if (!observedRequests.has(xhr)) {
+            observedRequests.add(xhr);
+            const n = ++requestNumber;
+            note('DRM_XHR:'+n);
+            xhr.addEventListener?.('loadend', () => note('DRM_HTTP:'+n+':'+Number(xhr.status || 0)));
+          }
           if (context?.decryptdata) byTrack.set(context.decryptdata, {xhr, session:context.mediaKeysSession});
         },
         emeEnabled: true,
@@ -348,6 +380,16 @@
       }, 45000);
       hls.on(Hls.Events.ERROR, (_, e) => {
         if (engine !== hls) return;
+        if (e.fatal || e.type === 'keySystemError' || /^buffer/.test(e.details)) {
+          const detail = Object.values(Hls.ErrorDetails || {}).includes(e.details) ? e.details : 'other';
+          const track = e.sourceBufferName || e.frag?.type;
+          const cause = ['QuotaExceededError','InvalidStateError','NotSupportedError','OperationError'].includes(e.error?.name) ? e.error.name : 'other';
+          note(['HLS', detail, e.fatal ? 'fatal' : 'warning', ['video','audio','main','audiovideo'].includes(track) ? track : 'unknown',
+            Math.floor(video.currentTime || 0), cause, Number(video.error?.code || 0)].join(':'));
+          if (e.fatal) {
+            try { localStorage.setItem(diagKey, JSON.stringify(diag)); } catch (_) {}
+          }
+        }
         if (!e.fatal) {
           if (!firstDrmError && e.type === 'keySystemError') firstDrmError = e.details;
           if (!firstException && e.details === 'internalException') {
@@ -511,7 +553,9 @@
     addCustomMessageListener(ns, fn) {
       const bus = transport.getCastMessageBus(ns, sdk.CastMessageBus.MessageType.JSON);
       buses.set(ns, bus); bus.onMessage = event => {
-        if (event.data?.type === 'movie-test-trace-read') {
+        if (event.data?.type === 'receiver-diag-read') {
+          bus.send(event.senderId, {type:'receiver-diag', recent:diag.slice(), failure:lastFailure()});
+        } else if (event.data?.type === 'movie-test-trace-read') {
           bus.send(event.senderId, {type:'movie-test-trace', build:43, trace:trace.slice()});
         } else fn(event);
       };

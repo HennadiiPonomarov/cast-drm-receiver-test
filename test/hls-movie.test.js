@@ -27,11 +27,12 @@ test('movie receiver handles Cast LOAD with Widevine, bookmark and clear replace
     trigger(_, detail) { this.lastFlush = detail; }
     destroy() { this.destroyed = true; }
   }
-  const cast = {receiver:{CastReceiverManager:{getInstance: () => ({})}, MediaManager}};
+  const saved = new Map(), bus = {send(_id, msg) { this.reply = msg; }};
+  const cast = {receiver:{CastReceiverManager:{getInstance: () => ({getCastMessageBus:() => bus})}, MediaManager, CastMessageBus:{MessageType:{JSON:'json'}}}};
   const receiverWindow = {Hls, cast, addEventListener() {}};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../experiments/hls-movie/runtime.js'), 'utf8'), {
     Hls, setTimeout: fn => { timeout = fn; return 1; }, clearTimeout: () => { timeout = null; },
-    AbortController, moviePlaylistFacts: () => 'WV:KEYID_NO',
+    AbortController, localStorage:{getItem:k=>saved.get(k),setItem:(k,v)=>saved.set(k,v)}, moviePlaylistFacts: () => 'WV:KEYID_NO',
     movieRepairPlaylist: async source => { repairs++; return source + '-prepared'; },
     window:receiverWindow, document:{querySelector: () => host, createElement: () => video},
   });
@@ -77,9 +78,21 @@ test('movie receiver handles Cast LOAD with Widevine, bookmark and clear replace
   assert.equal(failure, 'keySystemNoKeys / KID_NOT_IN_PLAYLIST / BEFORE_LICENSE');
   load({licenseUrl:'https://example.test/license'});
   const decryptdata = {};
-  player.config.licenseXhrSetup({status:403}, '', {decryptdata});
+  const session = new EventTarget(), xhr = new EventTarget();
+  xhr.status = 403;
+  session.keyStatuses = new Map([['PRIVATE', 'expired']]);
+  player.config.licenseXhrSetup(xhr, 'PRIVATE', {decryptdata, mediaKeysSession:session});
+  session.dispatchEvent(Object.assign(new Event('message'), {messageType:'license-renewal'}));
+  session.dispatchEvent(new Event('keystatuseschange'));
+  xhr.dispatchEvent(new Event('loadend'));
   player.handlers.error(null, {...error, decryptdata, error:{name:'OperationError'}});
   assert.equal(failure, 'keySystemNoKeys / OperationError / HTTP_403');
+  cast.framework.CastReceiverContext.getInstance().addCustomMessageListener('test',()=>{});
+  bus.onMessage({senderId:'sender',data:{type:'receiver-diag-read'}});
+  const report = bus.reply.failure.map(e=>e.label);
+  for (const label of ['DRM_MSG:license-renewal','DRM_KEYS:expired','DRM_HTTP:1:403']) assert.ok(report.includes(label));
+  assert.ok(report.some(label=>label.includes(':fatal:')));
+  assert.ok(!JSON.stringify(bus.reply).includes('PRIVATE'));
   load({licenseUrl:'https://example.test/license'});
   player.config.licenseXhrSetup({status:200}, '', {decryptdata});
   player.handlers.error(null, {...error, decryptdata:{}, error:{}});
