@@ -86,6 +86,7 @@
     } catch (_) { /* Optional v2 diagnostic; receiver startup must not depend on it. */ }
   }
   let startupTimer, stage, startupHint, appendRecovery;
+  let lastPlayingPosition = 0;
   function finishAppendRecovery() {
     if (appendRecovery) clearTimeout(appendRecovery.timer);
     appendRecovery = null;
@@ -146,6 +147,7 @@
   };
   function clear() {
     finishAppendRecovery();
+    lastPlayingPosition = 0;
     window.recordingPreviewAt = null;
     finishStartup();
     startupHint = '';
@@ -342,7 +344,7 @@
       }
       const hls = new ReceiverHls({...drm, ...probe, startPosition,
         // Retain recent rewind data; let hls.js trim older played segments.
-        backBufferLength:120,
+        backBufferLength:live || recording ? 120 : 30,
         // Some TV receivers play HD manually but report it unsupported to the
         // optional ABR decodingInfo probe. Keep MSE codec and DRM checks intact.
         ...(!(data.maxHeight > 0) && {useMediaCapabilities:false, startLevel:-1, testBandwidth:!warmEstimate,
@@ -430,12 +432,13 @@
         }
         // A running VOD can recover a broken SourceBuffer without a new Cast LOAD.
         // Never retry authorization/key failures or loop on a bad fragment.
+        const resetPosition = video.currentTime === 0 && lastPlayingPosition > 0 && cause === 'InvalidStateError';
         if (code === 'bufferAppendError' && !attemptedAppendRecovery && !live && !recording &&
-            !loading && !video.paused && !video.ended && !video.seeking && video.currentTime > 0 &&
+            !loading && !video.ended && (resetPosition || (!video.paused && !video.seeking && video.currentTime > 0)) &&
             typeof hls.recoverMediaError === 'function') {
           attemptedAppendRecovery = true;
           note('HLS:appendRecovery:start');
-          appendRecovery = {position:video.currentTime, timer:setTimeout(() => {
+          appendRecovery = {position:resetPosition ? lastPlayingPosition : video.currentTime, resetPosition, timer:setTimeout(() => {
             if (engine === hls && appendRecovery) fail('bufferAppendError');
           }, 15000)};
           try { hls.recoverMediaError(); return; } catch (_) { /* normal fatal path */ }
@@ -446,6 +449,7 @@
         if (engine !== hls) return;
         if (!sourceWasLoaded) { sourceWasLoaded = true; mark('MANIFEST'); hls.loadSource(url); }
         else if (appendRecovery) {
+          if (appendRecovery.resetPosition) hls.startLoad(appendRecovery.position);
           Promise.resolve(video.play()).catch(() => {});
         }
       });
@@ -490,6 +494,8 @@
   }
   video.addEventListener('durationchange', () => { if (!loading) reportDuration(); });
   video.addEventListener('loadedmetadata', () => {
+    if (engine && appendRecovery?.resetPosition && video.currentTime === 0)
+      video.currentTime = appendRecovery.position;
     if (!engine || !loading || video.readyState < 1) return;
     loading = false;
     measureVideo();
@@ -515,13 +521,23 @@
     if (engine && video.error) fail('VIDEO_ERROR_' + video.error.code);
   });
   video.addEventListener('timeupdate', () => {
+    if (engine && !loading && !video.paused && !video.ended && !video.seeking && video.currentTime > 0)
+      lastPlayingPosition = video.currentTime;
     if (appendRecovery && video.currentTime > appendRecovery.position + 0.25) {
       note('HLS:appendRecovery:continued');
       finishAppendRecovery();
     }
     if (engine && !loading) emit('TIME_UPDATE');
   });
-  video.addEventListener('pause', () => { if (engine && !loading && video.paused && !video.ended) emit('PAUSE'); });
+  video.addEventListener('pause', () => {
+    if (engine && !loading && video.paused && !video.ended) {
+      if (video.currentTime > 0 && !appendRecovery) lastPlayingPosition = 0;
+      emit('PAUSE');
+    }
+  });
+  video.addEventListener('seeked', () => {
+    if (engine && video.readyState >= 2 && !appendRecovery) lastPlayingPosition = video.currentTime || 0;
+  });
   video.addEventListener('waiting', () => { if (engine) emit('BUFFERING',{isBuffering:true}); });
   video.addEventListener('canplay', () => { if (engine) emit('BUFFERING',{isBuffering:false}); });
   video.addEventListener('ended', () => {
