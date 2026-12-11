@@ -618,6 +618,51 @@ function subtitleFontSize() {
   return Math.max(3.1, Math.min(7.2, 4.4 * subtitleFontScale));
 }
 
+// Mirror ordinary dialogue only. Leave positioned captions, ruby and other
+// authored markup to the native renderer so their layout isn't lost.
+function dialogueText(tracks) {
+  const lines = [];
+  for (const track of Array.from(tracks || [])) {
+    if (track.mode !== 'showing' || !['subtitles','captions'].includes(track.kind)) continue;
+    for (const cue of Array.from(track.activeCues || [])) {
+      if (typeof cue.text !== 'string' || cue.vertical || cue.region ||
+          (cue.line != null && cue.line !== 'auto' && cue.line !== -1) ||
+          (cue.position != null && cue.position !== 'auto' && cue.position !== 50) ||
+          (cue.align && !['center','middle'].includes(cue.align)) ||
+          (cue.size != null && cue.size !== 100) || /<[^>]+>/.test(cue.text)) return '';
+      lines.push(cue.getCueAsHTML?.().textContent ?? cue.text);
+    }
+  }
+  return lines.join('\n');
+}
+
+function installDialogueOverlay(root, video) {
+  if (!video.textTracks || root.getElementById('sweet-dialogue')) return;
+  const box = document.createElement('div'), label = document.createElement('span');
+  box.id = 'sweet-dialogue';
+  box.appendChild(label);
+  root.appendChild(box);
+  const bound = new WeakSet();
+  function sync() {
+    for (const track of Array.from(video.textTracks)) {
+      if (!bound.has(track)) {
+        bound.add(track);
+        track.addEventListener?.('cuechange', sync);
+      }
+    }
+    const text = video.ended || video.readyState < 1 ? '' : dialogueText(video.textTracks);
+    if (label.textContent !== text) label.textContent = text;
+    video.classList.toggle('sweet-dialogue-active', Boolean(text));
+  }
+  for (const name of ['change','addtrack','removetrack']) video.textTracks.addEventListener?.(name,sync);
+  for (const name of ['loadedmetadata','emptied','ended','seeked','timeupdate']) video.addEventListener(name,sync);
+  const panel = document.getElementById('receiver-pause-content');
+  if (panel && typeof ResizeObserver !== 'undefined') {
+    new ResizeObserver(() => ensureSubtitleOverrideStyle(root)).observe(panel);
+  }
+  sync();
+}
+
 function ensureSubtitleOverrideStyle(root) {
   if (!(root === document || root instanceof ShadowRoot)) {
     return;
@@ -633,15 +678,23 @@ function ensureSubtitleOverrideStyle(root) {
   const nativeVideo = root === playerElement?.shadowRoot && root.querySelector('video');
   let nativeRules = '';
   if (nativeVideo) {
+    installDialogueOverlay(root, nativeVideo);
     const height = document.documentElement.clientHeight;
     const panel = subtitlesLifted && controlsAreVisible()
       ? document.getElementById('receiver-pause-content')?.getBoundingClientRect() : null;
-    const inset = Math.max(height * 0.045, panel?.height ? height - panel.top + height * 0.015 : 0);
+    const inset = Math.max(height * 0.025, panel?.height ? height - panel.top + height * 0.012 : 0);
     nativeRules = `video::cue {color:${foregroundColor} !important; background-color:${backgroundColor} !important;
       text-shadow:${subtitleTextShadow()} !important; font-size:${subtitleFontSize().toFixed(2)}vh !important;
       font-family:Inter,Arial,sans-serif !important; line-height:1.22 !important;}
       video::-webkit-media-text-track-container {transform:translateY(-${Math.round(inset)}px) !important;
-        transition:transform 180ms cubic-bezier(0.22,1,0.36,1);}`;
+        transition:transform 180ms cubic-bezier(0.22,1,0.36,1);}
+      video.sweet-dialogue-active::cue {color:transparent !important; background:transparent !important; text-shadow:none !important;}
+      video.sweet-dialogue-active::-webkit-media-text-track-container {visibility:hidden !important;}
+      #sweet-dialogue {position:absolute; left:5%; right:5%; bottom:${Math.round(inset)}px;
+        text-align:center; pointer-events:none; white-space:pre-line; overflow-wrap:break-word;
+        font:${subtitleFontSize().toFixed(2)}vh/1.22 Inter,Arial,sans-serif; transition:bottom 180ms ease-out;}
+      #sweet-dialogue span {color:${foregroundColor}; background:${backgroundColor}; text-shadow:${subtitleTextShadow()};
+        -webkit-box-decoration-break:clone; box-decoration-break:clone;}`;
   }
   const css = [
     nativeRules,
