@@ -120,10 +120,15 @@ test('movie receiver handles Cast LOAD with Widevine, bookmark and clear replace
   timeout();
   assert.equal(failure, 'START_TIMEOUT / MANIFEST / internalException:manifest:TypeError:1:321');
   load({manifestType:'DASH'});
-  assert.equal(failure, 'DASH_NOT_SUPPORTED');
+  assert.equal(failure, 'DASH_LIBRARY_UNAVAILABLE');
+  let dashStarted=0, dashDestroyed=0;
+  receiverWindow.createSweetDash=()=>({start(){dashStarted++;},destroy(){dashDestroyed++;}});
+  load({manifestType:'DASH'});
+  assert.equal(dashStarted,1);
   failure = null;
   load({contentKind:'live', isLive:true}, 32, 'LIVE');
   const livePlayer = player;
+  assert.equal(dashDestroyed,1);
   assert.equal(player.config.startPosition, -1);
   load({contentKind:'recording', isRecording:true}, 123);
   assert.equal(livePlayer.destroyed, true);

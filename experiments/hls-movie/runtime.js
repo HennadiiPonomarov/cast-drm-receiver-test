@@ -93,7 +93,7 @@
   }
   let qualityLimit = 'Auto', measuredSize = '', ladderInfo = '';
   function drawBadge() {
-    if (badge) badge.textContent = 'hls.js 1.7.3 · all streams test 43' +
+    if (badge) badge.textContent = (engine?.dash ? 'dash.js 5.3.0' : 'hls.js 1.7.3') + ' · all streams test 43' +
       (stage ? ' · ' + stage : '') + (measuredSize ? ' · ' + qualityLimit + ' → ' + measuredSize : '') +
       (ladderInfo ? ' · ' + ladderInfo : '');
   }
@@ -201,7 +201,20 @@
     record(recording ? 'RECORDING' : live ? 'LIVE' : 'VOD');
     const url = request.media.contentUrl || request.media.contentId;
     if (data.manifestType === 'DASH' || /dash\+xml/i.test(request.media.contentType || '') ||
-        /\.mpd(?:[?#]|$)/i.test(url)) return fail('DASH_NOT_SUPPORTED');
+        /\.mpd(?:[?#]|$)/i.test(url) || data.scheme === 'HTTP_DASH') {
+      if (!window.createSweetDash) return fail('DASH_LIBRARY_UNAVAILABLE');
+      if (!data.licenseUrl && (data.protectionSystem === 'WIDEVINE' || data.drm?.type === 'DRM_WIDEVINE'))
+        return fail('WIDEVINE_LICENSE_MISSING');
+      note('DASH:LOAD');
+      subtitlesOff = data.selectedSubtitleId === -1;
+      const dash = window.createSweetDash({video,url,data,live,autoplay:request.autoplay!==false,start:request.currentTime,
+        onError:code=>{if(engine===dash) fail(code);},
+        onTracks:()=>{if(engine===dash) emit('SWEET_TRACKS_UPDATED');}});
+      engine=dash;
+      startupTimer=setTimeout(()=>{if(engine===dash) fail('DASH_START_TIMEOUT');},45000);
+      dash.start();
+      return;
+    }
     let supportError;
     try {
       const library = window.Hls;
@@ -596,7 +609,9 @@
     trySwitchQuality(height, presentation) {
       const hls = engine, data = playbackData(current);
       if (!hls || loading || data.contentKey !== presentation.contentKey ||
-          data.loadId !== presentation.loadId || !hls.levels?.length) return false;
+          data.loadId !== presentation.loadId) return false;
+      if (hls.dash) return hls.quality(height);
+      if (!hls.levels?.length) return false;
       const levels = hls.levels;
       // Some TV decoders stall on an in-place HD/UHD transition. Use the
       // sender's normal replacement LOAD for UHD TV, including leaving Auto
