@@ -93,7 +93,7 @@
   }
   let qualityLimit = 'Auto', measuredSize = '', ladderInfo = '';
   function drawBadge() {
-    if (badge) badge.textContent = 'hls.js 1.6.13 · all streams test 43' +
+    if (badge) badge.textContent = 'hls.js 1.7.3 · all streams test 43' +
       (stage ? ' · ' + stage : '') + (measuredSize ? ' · ' + qualityLimit + ' → ' + measuredSize : '') +
       (ladderInfo ? ' · ' + ladderInfo : '');
   }
@@ -344,6 +344,10 @@
         }
       }
       const hls = new ReceiverHls({...drm, ...probe, startPosition,
+        progressive:true, enableWorker:true, startFragPrefetch:true, lowLatencyMode:false,
+        startOnSegmentBoundary:startPosition <= 0, nextAudioTrackBufferFlushForwardOffset:2,
+        maxBufferSize:0, maxBufferLength:live ? 12 : 30, maxMaxBufferLength:live ? 14 : 30,
+        maxStarvationDelay:4, maxLoadingDelay:2,
         // Retain recent rewind data; let hls.js trim older played segments.
         backBufferLength:live || recording ? 120 : 30,
         // Some TV receivers play HD manually but report it unsupported to the
@@ -354,6 +358,23 @@
         ...(replacementTracks?.subtitle && {subtitlePreference:replacementTracks.subtitle}),
       });
       engine = hls;
+      let startupAssistArmed = request.autoplay !== false;
+      hls.on(Hls.Events.BUFFER_APPENDED, () => {
+        if (!startupAssistArmed || engine !== hls || playedThisLoad || appendRecovery || video.seeking || video.ended) return;
+        try {
+          const ranges = video.buffered;
+          if (!ranges?.length) return;
+          const start = ranges.start(0), end = ranges.end(0);
+          if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return;
+          // Explicit bookmarks, growing recordings and unprotected VOD at zero
+          // keep their own startup timeline. Never seek back over a bookmark.
+          const now = video.currentTime;
+          if (startPosition <= 0 && !recording && (live || data.licenseUrl) && now < start)
+            video.currentTime = start + Math.min(0.05, (end - start) / 2);
+          startupAssistArmed = false;
+          if (!video.paused) Promise.resolve(video.play()).catch(() => {});
+        } catch (_) { /* Buffered ranges can disappear on detach. */ }
+      });
       let attemptedAppendRecovery = false, sourceWasLoaded = false;
       let groupUpdateQueued = false;
       const groupChanged = () => {
@@ -406,7 +427,7 @@
             const name = ['TypeError','RangeError','ReferenceError','InvalidStateError','NotSupportedError']
               .includes(e.error?.name) ? e.error.name : 'Error';
             // Only report a bundle line/column, never a URL, stack or exception message.
-            const frame = /hls\.min\.js:(\d{1,8}:\d{1,8})\b/.exec(String(e.error?.stack || ''));
+            const frame = /hls\.(?:min|sweet-1\.7\.3)\.js:(\d{1,8}:\d{1,8})\b/.exec(String(e.error?.stack || ''));
             firstException = [e.details, event, name, frame?.[1]].filter(Boolean).join(':');
             record(firstException);
           }

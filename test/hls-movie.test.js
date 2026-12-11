@@ -18,7 +18,7 @@ test('movie receiver handles Cast LOAD with Widevine, bookmark and clear replace
   }
   class Hls {
     static Events = {MEDIA_ATTACHED: 'attached', ERROR:'error', MANIFEST_PARSED:'manifest',
-      FRAG_BUFFERED:'buffered', LEVEL_SWITCHED:'switched'};
+      FRAG_BUFFERED:'buffered', LEVEL_SWITCHED:'switched', BUFFER_APPENDED:'appended'};
     static isSupported() { return true; }
     constructor(config) { this.config = config; this.handlers = {}; player = this; }
     on(k, fn) { this.handlers[k] = fn; }
@@ -69,6 +69,20 @@ test('movie receiver handles Cast LOAD with Widevine, bookmark and clear replace
   failure = null;
   load({licenseUrl:'https://example.test/license'});
   const protectedPlayer = player;
+  assert.equal(player.config.progressive,true);
+  assert.equal(player.config.startFragPrefetch,true);
+  assert.equal(player.config.maxBufferLength,30);
+  assert.equal(player.config.startOnSegmentBoundary,false);
+  video.currentTime = 32; video.paused = false;
+  let startupPlays = 0;
+  video.play = async () => { startupPlays++; };
+  video.buffered = {length:0};
+  player.handlers.appended();
+  assert.equal(startupPlays,0);
+  video.buffered = {length:1,start:()=>40,end:()=>43};
+  player.handlers.appended(); player.handlers.appended();
+  assert.equal(startupPlays,1);
+  assert.equal(video.currentTime,32); // Never move a saved bookmark to the first partial range.
   assert.equal(player.config.drmSystems['com.widevine.alpha'].licenseUrl, 'https://example.test/license');
   assert.equal(player.config.emeEnabled, true);
   assert.equal(player.config.startPosition, 32);
@@ -264,6 +278,14 @@ test('movie receiver handles Cast LOAD with Widevine, bookmark and clear replace
   // Live DRM rollover: the element has already lost its clock. Resume at
   // the live edge instead of the old media time, only once for this LOAD.
   load({contentKind:'live',licenseUrl:'https://example.test/license'},0,'LIVE');
+  assert.equal(player.config.maxBufferLength,12);
+  assert.equal(player.config.maxMaxBufferLength,14);
+  protectedPlayer.handlers.appended(); // Outgoing callbacks cannot move the live clock.
+  video.paused = true; video.currentTime = 0; video.seeking = false;
+  const before = startupPlays;
+  player.handlers.appended();
+  assert.equal(startupPlays,before);
+  assert.equal(video.currentTime,10.05);
   events.loadedmetadata(); video.paused = false; video.currentTime = 314;
   events.playing(); events.timeupdate(); video.currentTime = 0; video.paused = true;
   let detaches = 0;
