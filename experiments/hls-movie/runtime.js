@@ -304,6 +304,8 @@
         }
       }
       const hls = new ReceiverHls({...drm, ...probe, startPosition,
+        // Retain recent rewind data; let hls.js trim older played segments.
+        backBufferLength:120,
         // Some TV receivers play HD manually but report it unsupported to the
         // optional ABR decodingInfo probe. Keep MSE codec and DRM checks intact.
         ...(!(data.maxHeight > 0) && {useMediaCapabilities:false, startLevel:-1, testBandwidth:!warmEstimate,
