@@ -85,7 +85,11 @@
       });
     } catch (_) { /* Optional v2 diagnostic; receiver startup must not depend on it. */ }
   }
-  let startupTimer, stage, startupHint;
+  let startupTimer, stage, startupHint, appendRecovery;
+  function finishAppendRecovery() {
+    if (appendRecovery) clearTimeout(appendRecovery.timer);
+    appendRecovery = null;
+  }
   let qualityLimit = 'Auto', measuredSize = '', ladderInfo = '';
   function drawBadge() {
     if (badge) badge.textContent = 'hls.js 1.6.13 · all streams test 43' +
@@ -141,6 +145,7 @@
     getTextTracksStyle: () => style, setTextTrackStyle: next => { style = next; },
   };
   function clear() {
+    finishAppendRecovery();
     window.recordingPreviewAt = null;
     finishStartup();
     startupHint = '';
@@ -346,6 +351,7 @@
         ...(replacementTracks?.subtitle && {subtitlePreference:replacementTracks.subtitle}),
       });
       engine = hls;
+      let attemptedAppendRecovery = false, sourceWasLoaded = false;
       let groupUpdateQueued = false;
       const groupChanged = () => {
         if (engine !== hls || loading || groupUpdateQueued) return;
@@ -422,10 +428,26 @@
           entry?.session?.keyStatuses?.forEach?.(status => { if (status === 'usable') usable = true; });
           code += ' / ' + [reason, stage, usable && 'USABLE', firstDrmError].filter(Boolean).join(' / ');
         }
+        // A running VOD can recover a broken SourceBuffer without a new Cast LOAD.
+        // Never retry authorization/key failures or loop on a bad fragment.
+        if (code === 'bufferAppendError' && !attemptedAppendRecovery && !live && !recording &&
+            !loading && !video.paused && !video.ended && !video.seeking && video.currentTime > 0 &&
+            typeof hls.recoverMediaError === 'function') {
+          attemptedAppendRecovery = true;
+          note('HLS:appendRecovery:start');
+          appendRecovery = {position:video.currentTime, timer:setTimeout(() => {
+            if (engine === hls && appendRecovery) fail('bufferAppendError');
+          }, 15000)};
+          try { hls.recoverMediaError(); return; } catch (_) { /* normal fatal path */ }
+        }
         fail(code);
       });
       hls.on(Hls.Events.MEDIA_ATTACHED, () => {
-        if (engine === hls) { mark('MANIFEST'); hls.loadSource(url); }
+        if (engine !== hls) return;
+        if (!sourceWasLoaded) { sourceWasLoaded = true; mark('MANIFEST'); hls.loadSource(url); }
+        else if (appendRecovery) {
+          Promise.resolve(video.play()).catch(() => {});
+        }
       });
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
         if (engine !== hls) return;
@@ -492,7 +514,13 @@
   video.addEventListener('error', () => {
     if (engine && video.error) fail('VIDEO_ERROR_' + video.error.code);
   });
-  video.addEventListener('timeupdate', () => { if (engine && !loading) emit('TIME_UPDATE'); });
+  video.addEventListener('timeupdate', () => {
+    if (appendRecovery && video.currentTime > appendRecovery.position + 0.25) {
+      note('HLS:appendRecovery:continued');
+      finishAppendRecovery();
+    }
+    if (engine && !loading) emit('TIME_UPDATE');
+  });
   video.addEventListener('pause', () => { if (engine && !loading && video.paused && !video.ended) emit('PAUSE'); });
   video.addEventListener('waiting', () => { if (engine) emit('BUFFERING',{isBuffering:true}); });
   video.addEventListener('canplay', () => { if (engine) emit('BUFFERING',{isBuffering:false}); });

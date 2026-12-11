@@ -225,6 +225,25 @@ test('movie receiver handles Cast LOAD with Widevine, bookmark and clear replace
   video.duration = 900;
   events.loadedmetadata();
   assert.deepEqual(updates.at(-1),[900,true]);
+  // A mid-film append failure recovers locally once, without reloading the URL.
+  load({contentKey:'protected-recovery',licenseUrl:'https://example.test/license'});
+  video.currentTime = 960; video.readyState = 4;
+  video.paused = false; video.seeking = false; video.ended = false;
+  events.loadedmetadata();
+  let recoveries = 0, reloads = 0;
+  player.loadSource = () => { reloads++; };
+  player.recoverMediaError = () => { recoveries++; player.handlers.attached(); };
+  const append = {fatal:true, details:'bufferAppendError'};
+  player.handlers.error(null, append);
+  assert.equal(recoveries,1);
+  assert.equal(reloads,0);
+  assert.ok(!player.destroyed);
+  video.currentTime += 1; events.timeupdate();
+  assert.equal(timeout,null);
+  media.resetMediaElement = () => {};
+  player.handlers.error(null, append);
+  assert.equal(recoveries,1);
+  assert.ok(player.destroyed);
   load({contentKind:'live'}, 0, 'LIVE');
   video.duration = 1200;
   events.loadedmetadata();
