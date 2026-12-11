@@ -261,4 +261,19 @@ test('movie receiver handles Cast LOAD with Widevine, bookmark and clear replace
   video.duration = 1200;
   events.loadedmetadata();
   assert.deepEqual(updates.at(-1),[900,true]);
+  // Live DRM rollover: the element has already lost its clock. Resume at
+  // the live edge instead of the old media time, only once for this LOAD.
+  load({contentKind:'live',licenseUrl:'https://example.test/license'},0,'LIVE');
+  events.loadedmetadata(); video.paused = false; video.currentTime = 314;
+  events.playing(); events.timeupdate(); video.currentTime = 0; video.paused = true;
+  let detaches = 0;
+  player.detachMedia = () => detaches++;
+  player.startLoad = seconds => starts.push(seconds);
+  player.handlers.error(null,{...append,error:{name:'InvalidStateError'}});
+  assert.equal(detaches,1); assert.equal(starts.at(-1),-1);
+  video.paused = false; video.currentTime = 401; events.timeupdate();
+  assert.ok(timeout);
+  video.currentTime++; events.timeupdate(); assert.equal(timeout,null);
+  player.handlers.error(null,{...append,error:{name:'InvalidStateError'}});
+  assert.equal(detaches,1); assert.ok(player.destroyed);
 });
