@@ -120,6 +120,13 @@ let scrubReleaseTimer = null;
 let senderSeekObserved = false;
 const scrubPause = receiverCore.createScrubPause(isPlaybackPaused,
   () => playerManager.pause(), () => playerManager.play());
+let scrubSenderId = null;
+function finishPointerScrub() {
+  scrubHoldTimer = clearTimer(scrubHoldTimer);
+  scrubReleaseTimer = clearTimer(scrubReleaseTimer);
+  scrubSenderId = null;
+  scrubPause.finish('pointer');
+}
 let controlsGeneration = 0;
 let closeAfterRemoteStop = null;
 let menuSection = 'audio';
@@ -1330,11 +1337,14 @@ function setReceiverUiLanguage(value, refresh = false) {
   if (errorElement?.classList.contains('visible')) renderErrorText(displayedErrorCode);
 }
 
-function sendReceiverMessage(payload) {
+function sendReceiverMessage(payload, senderId) {
   try {
-    context.sendCustomMessage(TRACKS_CHANNEL, undefined, payload);
+    // Both Cast transports may return void on success. Explicit false means
+    // there is no route for this action (e.g. the browser was closed).
+    return context.sendCustomMessage(TRACKS_CHANNEL, senderId, payload) !== false;
   } catch (error) {
     console.warn('[SWEET Receiver] Cannot notify sender');
+    return false;
   }
 }
 
@@ -2795,11 +2805,12 @@ function requestReceiverQuality(height) {
     failedLoads: 0, timeline: heldTrackTimeline(), loadObserved: false,
     expiresAt: now + 60000, retryAfter: now + QUALITY_MANUAL_RETRY_MS,
   };
-  sendReceiverMessage({
+  const sent = sendReceiverMessage({
     type: 'quality-request', contentKey: p.contentKey, loadId: p.loadId,
     maxHeight: height, positionMs: Math.round(playerManager.getCurrentTimeSec() * 1000),
     audioId: tracks.audioId, subtitleId: tracks.subtitleId,
   });
+  if (sent === false) receiverQualitySwitch = pendingControlAfterLoad = null;
 }
 
 function observeReceiverQualityLoad(data) {
@@ -2843,7 +2854,13 @@ function acknowledgeReceiverQuality(message) {
   if (tx.latestHeight !== tx.maxHeight) requestReceiverQuality(tx.latestHeight);
 }
 
-function resendReceiverQualityComplete() {
+function resendReceiverQualityComplete(senderId) {
+  // The sender installs activePlayback after loadMedia resolves. It can miss
+  // the initial fallback or reconnect after a change made with the TV remote.
+  const p = currentPresentation;
+  if (senderId && p?.locallyAppliedQuality && !playbackEnded && !playbackHasError && !playbackStopped) {
+    sendReceiverMessage({type:'quality-switched',contentKey:p.contentKey,loadId:p.loadId,maxHeight:p.maxHeight},senderId);
+  }
   const tx = receiverQualitySwitch;
   if (!tx?.ready || tx.resent || Date.now() > tx.expiresAt || tx.targetLoadId !== currentPresentation?.loadId) return;
   tx.resent = true;
@@ -3342,6 +3359,7 @@ function resetPresentationLayers(keepQualityBar = false) {
   clearRecordingBoundarySeek();
   if (currentPresentation) delete currentPresentation.boundaryStartFromEndMs;
   scrubPause.reset();
+  scrubSenderId = null;
   scrubReleaseTimer = clearTimer(scrubReleaseTimer);
   senderSeekObserved = false;
   scrubHoldTimer = clearTimer(scrubHoldTimer);
@@ -4014,7 +4032,10 @@ function requestRecordingBoundarySeek(boundary, range) {
     durationMs:Math.round(range.end * 1000)};
   recordingBoundarySeek.request = req;
   recordingBoundarySeek.timer = setTimeout(cancelSupersededRemoteSeek, RECORDING_BOUNDARY_ACK_MS);
-  sendReceiverMessage(req);
+  if (sendReceiverMessage(req) === false) {
+    cancelSupersededRemoteSeek();
+    scheduleControlsHide();
+  }
 }
 
 function handleRecordingBoundaryReply(message) {
@@ -4690,7 +4711,7 @@ playerManager.addEventListener(cast.framework.events.EventType.ERROR, event => {
     loadId: currentPresentation?.loadId ?? null,
     code: String(code),
     details,
-  });
+  }, event.senderId);
 });
 
 if (cast.framework.events.EventType.SWEET_TRACKS_UPDATED) {
@@ -4953,14 +4974,33 @@ playerManager.addEventListener(cast.framework.events.EventType.REQUEST_SEEK, eve
     if (currentPresentation) delete currentPresentation.boundaryStartFromEndMs;
     cancelSupersededRemoteSeek();
     if (scrubHoldTimer !== null) senderSeekObserved = true;
-    if (scrubReleaseTimer !== null) {
-      scrubReleaseTimer = clearTimer(scrubReleaseTimer);
-      scrubPause.finish('pointer');
-    }
+    if (scrubReleaseTimer !== null) finishPointerScrub();
     showPause(true);
     showSeekPreview(position, true);
   }
 });
+
+if (cast.framework.events.EventType.SWEET_SENDER_DISCONNECTED) {
+  playerManager.addEventListener(cast.framework.events.EventType.SWEET_SENDER_DISCONNECTED, event => {
+    if (playbackEnded || playbackHasError || playbackStopped) return;
+    if (event.wasOwner) {
+      // Do not cancel a replacement already loading on the TV.
+      if (receiverQualitySwitch && !receiverQualitySwitch.loadObserved) {
+        if (pendingControlAfterLoad === receiverQualitySwitch) pendingControlAfterLoad = null;
+        receiverQualitySwitch = null;
+      }
+      if (recordingBoundarySeek.request) {
+        cancelSupersededRemoteSeek();
+        scheduleControlsHide();
+      }
+    }
+    if (scrubSenderId && event.senderId === scrubSenderId) {
+      finishPointerScrub();
+      hideSeekPreview();
+      scheduleControlsHide();
+    }
+  });
+}
 
 context.addCustomMessageListener(TRACKS_CHANNEL, event => {
   try {
@@ -4970,7 +5010,7 @@ context.addCustomMessageListener(TRACKS_CHANNEL, event => {
       reportPlaybackRate();
       // loadMedia can resolve on the sender after our first load-complete was
       // broadcast. It requests tracks after installing the new active load.
-      resendReceiverQualityComplete();
+      resendReceiverQualityComplete(event.senderId);
     } else if (!messageMatchesCurrentContent(message)) {
       return;
     } else if (message?.type === 'recording-boundary-seek-result') {
@@ -4998,8 +5038,10 @@ context.addCustomMessageListener(TRACKS_CHANNEL, event => {
       acknowledgeReceiverQuality(message);
     } else if (message?.type === 'scrub-hold' && !playbackEnded && usesCustomControls()) {
       const wasHeld = scrubHoldTimer !== null;
+      if (wasHeld && scrubSenderId && scrubSenderId !== event.senderId) return;
       scrubHoldTimer = clearTimer(scrubHoldTimer);
       if (message.held === true) {
+        scrubSenderId = event.senderId || null;
         if (!wasHeld) {
           scrubReleaseTimer = clearTimer(scrubReleaseTimer);
           senderSeekObserved = false;
@@ -5011,8 +5053,7 @@ context.addCustomMessageListener(TRACKS_CHANNEL, event => {
         seekPreviewTimer = clearTimer(seekPreviewTimer);
         // Renewed even for a stationary pointer. Recover if the sender disappears.
         scrubHoldTimer = setTimeout(() => {
-          scrubHoldTimer = null;
-          scrubPause.finish('pointer');
+          finishPointerScrub();
           hideSeekPreview();
           scheduleControlsHide();
         }, 12000);
@@ -5020,11 +5061,8 @@ context.addCustomMessageListener(TRACKS_CHANNEL, event => {
       } else if (wasHeld) {
         if (message.expectSeek === true && !senderSeekObserved) {
           // The media SEEK and the custom release can arrive in either order.
-          scrubReleaseTimer = setTimeout(() => {
-            scrubReleaseTimer = null;
-            scrubPause.finish('pointer');
-          }, 2000);
-        } else scrubPause.finish('pointer');
+          scrubReleaseTimer = setTimeout(finishPointerScrub, 2000);
+        } else finishPointerScrub();
         // RELEASE and media SEEK travel separately. Don't paint the old clock
         // between them; REQUEST_SEEK will refresh the preview at the target.
         seekPreviewTimer = clearTimer(seekPreviewTimer);

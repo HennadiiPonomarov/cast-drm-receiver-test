@@ -30,6 +30,62 @@
     if(/^\d+$/.test(value))return Number(value)*1000;
     const date=Date.parse(value);return Number.isFinite(date)?Math.max(0,date-now):0;
   }
+  // Bound the entire operation, including the body, even if a pending read
+  // doesn't settle promptly when fetch is aborted.
+  async function bounded(signal,ms,timeoutCode,run){
+    if(signal?.aborted)throw cancelError();
+    const ctl=new AbortController();
+    let timer,cancel;
+    const interrupted=new Promise((_,reject)=>{
+      cancel=()=>{reject(cancelError());ctl.abort();};
+      timer=setTimeout(()=>{reject(failure(timeoutCode));ctl.abort();},ms);
+    });
+    signal?.addEventListener('abort',cancel,{once:true});
+    try {return await Promise.race([run(ctl.signal),interrupted]);}
+    finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort',cancel);
+    }
+  }
+  function discard(stream){
+    // Neither a failed nor a stuck transport cleanup should mask the real error.
+    try{Promise.resolve(stream?.cancel?.()).catch(()=>{});}catch{}
+  }
+  async function binary(res,signal,kind,limit){
+    const invalid=()=>failure(kind+'_INVALID',res.status);
+    const type=res.headers?.get('Content-Type')?.split(';')[0].trim();
+    if(Number(res.headers?.get('Content-Length'))>limit || /(?:^|[+/])(?:html|json|xml)$/i.test(type)){
+      discard(res.body);throw invalid();
+    }
+    const reader=res.body?.getReader?.();
+    if(!reader){
+      discard(res.body);
+      throw (kind==='DRM_CERTIFICATE'?failure('DRM_CERTIFICATE_STREAM_UNAVAILABLE'):invalid());
+    }
+    const cancel=()=>discard(reader);
+    signal.addEventListener('abort',cancel,{once:true});
+    let out=new Uint8Array(4096),total=0,done=false;
+    try {
+      for(;;){
+        const chunk=await reader.read();
+        if(signal.aborted)throw cancelError();
+        if(chunk.done){done=true;break;}
+        const size=total+chunk.value.byteLength;
+        if(size>limit)throw (kind==='DRM_CERTIFICATE'?failure('DRM_CERTIFICATE_TOO_LARGE'):invalid());
+        if(size>out.length){
+          const next=new Uint8Array(Math.min(limit,Math.max(size,2*out.length)));
+          next.set(out);out=next;
+        }
+        out.set(chunk.value,total);total=size;
+      }
+      if(!total)throw invalid();
+      return out.slice(0,total);
+    } finally {
+      signal.removeEventListener('abort',cancel);
+      if(!done&&!signal.aborted)cancel();
+      reader.releaseLock?.();
+    }
+  }
   function license(url,challenge,{signal,report=()=>{},fetchFn=fetch,now=Date.now,sleep=wait,random=Math.random,
     attemptMs=6000,budgetMs=18000}={}) {
     url=endpoint(url,root.SweetReceiverDrmOrigins?.license);
@@ -42,31 +98,26 @@
       for(let attempt=1;attempt<=3;attempt++){
         if(owner.signal.aborted)throw cancelError();
         const remaining=end-now(); if(remaining<=0)throw failure('DRM_LICENSE_TIMEOUT');
-        const ctl=new AbortController(),cancel=()=>ctl.abort();
-        let timedOut=false,delayHint=0,reason=failure('DRM_LICENSE_NETWORK');
-        owner.signal.addEventListener('abort',cancel,{once:true});
-        const timer=setTimeout(()=>{timedOut=true;ctl.abort();},Math.min(attemptMs,remaining));
+        let delayHint=0,reason;
         op.status=0;
         try {
           report('start',op);
-          const res=await fetchFn(url,{...options(ctl.signal),method:'POST',body:challenge});
-          op.status=res.status;
-          if(res.status===200){
-            const body=await res.arrayBuffer();
-            if(owner.signal.aborted)throw cancelError();
-            if(timedOut)throw failure('DRM_LICENSE_TIMEOUT');
-            return body;
-          }
-          delayHint=retryAfterMs(res.headers?.get('Retry-After'),now());
-          reason=failure('DRM_LICENSE_HTTP_'+res.status,res.status);
-          // Do not download provider error pages or expose their diagnostic bodies.
-          Promise.resolve(res.body?.cancel?.()).catch(()=>{});
-        }catch{
+          const bytes=await bounded(owner.signal,Math.min(attemptMs,remaining),'DRM_LICENSE_TIMEOUT',async active=>{
+            const res=await fetchFn(url,{...options(active),method:'POST',body:challenge});
+            if(active.aborted){discard(res.body);throw cancelError();}
+            op.status=res.status;
+            if(res.status===200)return binary(res,active,'DRM_LICENSE',1024*1024);
+            delayHint=retryAfterMs(res.headers?.get('Retry-After'),now());
+            reason=failure('DRM_LICENSE_HTTP_'+res.status,res.status);
+            discard(res.body);
+          });
           if(owner.signal.aborted)throw cancelError();
-          reason=failure(timedOut?'DRM_LICENSE_TIMEOUT':'DRM_LICENSE_NETWORK');
+          if(bytes)return bytes.buffer;
+        }catch(error){
+          if(owner.signal.aborted)throw cancelError();
+          if(error?.code==='DRM_LICENSE_INVALID')throw failure('DRM_LICENSE_INVALID',200);
+          reason=failure(error?.code==='DRM_LICENSE_TIMEOUT'?'DRM_LICENSE_TIMEOUT':'DRM_LICENSE_NETWORK');
         }finally{
-          clearTimeout(timer);
-          owner.signal.removeEventListener('abort',cancel);
           report('finish',op);
         }
         const status=reason.status;
@@ -80,31 +131,12 @@
   }
   async function certificate(url,{signal,fetchFn=fetch,timeoutMs=8000}={}){
     url=endpoint(url,root.SweetReceiverDrmOrigins?.certificate);
-    if(signal?.aborted)throw cancelError();
-    const ctl=new AbortController(),abort=()=>ctl.abort(),limit=64*1024;
-    signal?.addEventListener('abort',abort,{once:true});
-    const timer=setTimeout(abort,timeoutMs);
-    let reader;
-    try {
-      const res=await fetchFn(url,options(ctl.signal));
-      if(!res.ok||Number(res.headers?.get('Content-Length'))>limit)throw failure('DRM_CERTIFICATE_INVALID');
-      reader=res.body?.getReader?.();
-      if(!reader)throw failure('DRM_CERTIFICATE_STREAM_UNAVAILABLE');
-      let total=0; const chunks=[];
-      for(;;){
-        const {done,value}=await reader.read();
-        if(done)break;
-        if((total+=value.byteLength)>limit)throw failure('DRM_CERTIFICATE_TOO_LARGE');
-        chunks.push(value);
-      }
-      if(!total)throw failure('DRM_CERTIFICATE_INVALID');
-      const out=new Uint8Array(total);let n=0;
-      for(const chunk of chunks){out.set(chunk,n);n+=chunk.byteLength;}
-      return out;
-    } finally {
-      clearTimeout(timer);signal?.removeEventListener('abort',abort);ctl.abort();
-      try{await reader?.cancel();}catch{}finally{reader?.releaseLock?.();}
-    }
+    return bounded(signal,timeoutMs,'DRM_CERTIFICATE_TIMEOUT',async active=>{
+      const res=await fetchFn(url,options(active));
+      if(active.aborted){discard(res.body);throw cancelError();}
+      if(!res.ok){discard(res.body);throw failure('DRM_CERTIFICATE_INVALID');}
+      return binary(res,active,'DRM_CERTIFICATE',64*1024);
+    });
   }
   const api=Object.freeze({config,license,certificate});
   root.SweetReceiverDrm=api;

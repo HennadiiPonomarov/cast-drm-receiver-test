@@ -1,7 +1,7 @@
 {
-  "version": "0.0.9",
-  "build": 44,
-  "revision": "ad8916a6592c6efa91a5dd246b45541c47e4bea6af713e583242c5de94f22d89",
+  "version": "0.0.10",
+  "build": 45,
+  "revision": "23ea11689e7e3adb7eb938c7848009f721f6cd07cd95793cf04ca5cb24c0208b",
   "sha256": {
     ".nojekyll": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b",
     "assets/fonts/inter-cyrillic.woff2": "71d5ee93cc1e9f1d520a3a8b66456de18c7879d8df09d57fcd2eaff75fef0075",
@@ -39,19 +39,19 @@
     "assets/sweet-tv-logo.png": "d1bffbf6c1f3f6c23699909d5884066ecd100151b5631210414d621785e15e33",
     "assets/transparent.svg": "fb3d8c18c54f0e3587a6775391fb5bac4b4b0d8f59fe272233ea5a384a542621",
     "experiments/dash/LICENSE.md": "f7cc4ba24850cc564766c75923d07c3d22fa27f304285f4d25ecffeaec964e28",
-    "experiments/dash/adapter.js": "449732a660e7f6cb21a17d53849b2925213967f324445708adba43e21bb2edc4",
+    "experiments/dash/adapter.js": "580072683ae757b454a5d0cdc00b997458b4e89535401e024ba6c0db54696d20",
     "experiments/dash/dash-5.3.0.min.js": "1b422435792369cee692cbe12224be971165973eb959f862f4487bf4340d6806",
     "experiments/dash/dash.all.min.js.LICENSE.txt": "6afa2aeb2f859ec67333971d05de07ff333c5761baaf8d9766e18d402467f0fc",
     "experiments/hls-movie/hls.LICENSE": "ca8773cf798c7ed997d4dd7c8e23c348699f8d5b7462636694cc14de6cda12db",
     "experiments/hls-movie/hls.sweet-1.7.3.js": "fad1b71990764ec76fa7552fcb28581713f646362d4d3ebceeb28deedfb5a7bd",
-    "experiments/hls-movie/index.html": "f374556ee92c34fa379eb68d3fc8925f80651ad36913c82aff8bb55109597332",
-    "experiments/hls-movie/runtime.js": "5eb4c7f6f3aeefe4e226c5db40f99c654f48c2783828eb411bbe68110489438b",
+    "experiments/hls-movie/index.html": "aa2ebb4b3f05f24213a3bde6c9e6c29971202f1c3d2ad4b11da987b39e65114f",
+    "experiments/hls-movie/runtime.js": "f3219d13198465a95bc6e67af52e04690ee6b8d23bc385462d03480fa201523f",
     "experiments/hls-movie/trace.js": "51397865093e0bf3fa88494def53f289806942a05d288482fa8d58fac72173bc",
-    "index.html": "63b3f92e9112f21202dba0c5b6c2862b15259e4d6abdc408532c780e096f2e5a",
+    "index.html": "17e77c724c97c03a2d9ce6709b0ef3a34889cb70c3cc43da1de8e39125cf936c",
     "receiver-bootstrap.js": "2d5ffb670699a487fb6aef2c8cdd71200af8ca3c6ba6fd36e1bd2fa53a109043",
-    "receiver-core.js": "6dff3112c5e9b1fd4682ae20af363aaae642d386bb0c619893a858f4afde501d",
-    "receiver-drm.js": "4a97c880b0ded39351f09929eb651ae59dfa767b41f38cd0a365b6e081ed4309",
-    "receiver-sbom.json": "cdd28e3956dffc6c8b137ef81894e09babab09c30234f0c4f0a3a71afdb91177",
-    "receiver.js": "81fe47f1c6eaf7b10af0b7a161ebc4b1f19e72990f77466cbbdeaee6b684d77c"
+    "receiver-core.js": "54fd26f414f6301b31d1fdc71868d5eb3558d759f6e59041c487fea0282a69c2",
+    "receiver-drm.js": "1454eb3296f8a03f02f7cf772465d0530d6faa1d90fb1df33857e62453c7002a",
+    "receiver-sbom.json": "462eba4accefbd15ff4a428be592a9c18aa97eed0bf1e8e4537c22f98624627e",
+    "receiver.js": "ee33fa954f1d8d87d9eb8d05f83f7b81a4632079cd54586e16f8e75957b37523"
   }
 }

@@ -25,7 +25,10 @@
   const ownerReplies = new Set(['recording-boundary-seek-result', 'quality-applied']);
   const disconnected = sdk.CastReceiverManager.EventType?.SENDER_DISCONNECTED;
   if (disconnected) transport.addEventListener?.(disconnected, event => {
-    if (loadOwner === event.senderId) loadOwner = null;
+    if (!event.senderId) return;
+    const wasOwner = loadOwner === event.senderId;
+    if (wasOwner) loadOwner = null;
+    if (current) emit('SWEET_SENDER_DISCONNECTED', {senderId:event.senderId, wasOwner});
   });
   let reportedDuration = 0;
   let lastBandwidthSample = null;
@@ -104,13 +107,52 @@
       });
     } catch (_) { /* Optional v2 diagnostic; receiver startup must not depend on it. */ }
   }
-  let startupTimer, stage, startupHint, appendRecovery;
+  let startupTimer, stage, startupHint, appendRecovery, waitingForFirstFrame = false;
   let lastPlayingPosition = 0, playedThisLoad = false;
+  // Detaching MSE pauses the element too. Only a transport/UI command changes
+  // the viewer's intent; don't infer a user pause from that transient state.
+  let wantsPlayback = false, pendingQuality = null;
+  function watchRecovery() {
+    const recovery = appendRecovery;
+    if (!recovery || recovery.timer != null || !wantsPlayback) return;
+    const timer = recovery.timer = setTimeout(() => {
+      if (appendRecovery === recovery && timer === recovery.timer && wantsPlayback) fail('bufferAppendError');
+    }, 15000);
+  }
+  function setPlaybackIntent(play) {
+    if (!current) return;
+    wantsPlayback = play;
+    if (play) {
+      if (waitingForFirstFrame && !loading && !appendRecovery) watchStartup();
+      watchRecovery();
+      return;
+    }
+    video.autoplay = false;
+    if (!loading) finishStartup(); // Keep a deadline for a missing manifest.
+    if (appendRecovery) {
+      clearTimeout(appendRecovery.timer);
+      appendRecovery.timer = null;
+    }
+  }
+  function recoverySeek(position) {
+    if (!appendRecovery || !Number.isFinite(position)) return;
+    appendRecovery.position = position;
+    appendRecovery.resetPosition = false;
+  }
   function finishAppendRecovery() {
     if (appendRecovery) clearTimeout(appendRecovery.timer);
     appendRecovery = null;
   }
   let qualityLimit = 'Auto', measuredSize = '', ladderInfo = '';
+  function qualityFallback(height, data) {
+    qualityLimit = height + 'p';
+    drawBadge();
+    const selection = {height, contentKey:data.contentKey, loadId:data.loadId};
+    // Let LOAD_COMPLETE commit the requested quality before reporting the
+    // actual fallback. A failed or superseded LOAD must not change the menu.
+    if (loading) pendingQuality = selection;
+    else emit('SWEET_QUALITY_APPLIED', selection);
+  }
   function drawBadge() {
     if (badge) badge.textContent = (engine?.dash ? 'dash.js 5.3.0' : 'hls.js 1.7.3') + ' · build ' + build +
       (stage ? ' · ' + stage : '') + (measuredSize ? ' · ' + qualityLimit + ' → ' + measuredSize : '') +
@@ -133,6 +175,15 @@
     record(value || 'PLAYING');
     drawBadge();
   };
+  function watchStartup() {
+    if (startupTimer != null || !engine) return;
+    waitingForFirstFrame = true;
+    const timer = startupTimer = setTimeout(() => {
+      if (timer !== startupTimer || !engine) return;
+      fail(engine.dash ? 'DASH_START_TIMEOUT' :
+        'START_TIMEOUT / ' + stage + (startupHint ? ' / ' + startupHint : ''));
+    }, 45000);
+  }
   function finishStartup() {
     clearTimeout(startupTimer);
     startupTimer = null;
@@ -173,8 +224,12 @@
     finishAppendRecovery();
     lastPlayingPosition = 0;
     playedThisLoad = false;
+    wantsPlayback = false;
+    video.autoplay = false;
+    pendingQuality = null;
     window.recordingPreviewAt = null;
     finishStartup();
+    waitingForFirstFrame = false;
     startupHint = '';
     const previous = engine;
     engine = null; current = null; loading = false; rebuffering = false; loadOwner = null;
@@ -185,6 +240,7 @@
   }
   function fail(code) {
     const pending = loading;
+    const senderId = loadOwner, serial = attempt;
     if (window.SweetReceiverCore) code = window.SweetReceiverCore.safePlaybackCode(code, window.Hls);
     appendNote('TERMINAL:' + protocol + ':' + (stage || 'PLAYING') + ':' + code);
     terminal = {build, owner:diagOwner, until:Date.now()+ttl, rows:diag.slice()};
@@ -194,7 +250,9 @@
     try {
       if (pending) media.sendLoadError('LOAD_FAILED', {code});
       else media.resetMediaElement('ERROR');
-    } finally { emit('ERROR', {reason:code}); }
+    } finally {
+      if (attempt === serial) emit('ERROR', {reason:code, senderId});
+    }
   }
   media.onLoad = event => {
     const before = playbackData(current), after = playbackData(event.data);
@@ -228,6 +286,7 @@
     catch (_) { return fail('CAST_LOAD_INIT_FAILED'); }
     if (!request?.media) return fail('CAST_MEDIA_MISSING');
     current = request;
+    wantsPlayback = request.autoplay !== false;
     const data = playbackData(request);
     if(data.licenseUrl!=null||data.certificateUrl!=null||data.licenseHeaders!=null){
       if(!window.SweetReceiverDrm)return fail('DRM_POLICY_UNAVAILABLE');
@@ -249,17 +308,17 @@
         return fail('WIDEVINE_LICENSE_MISSING');
       note('DASH:LOAD');
       subtitlesOff = data.selectedSubtitleId === -1;
-      const dash = window.createSweetDash({video,url,data,live,autoplay:request.autoplay!==false,start:request.currentTime,
+      const dash = window.createSweetDash({video,url,data,live,autoplay:wantsPlayback,start:request.currentTime,
+        shouldPlay:()=>current===request && wantsPlayback,
         onError:code=>{if(engine===dash) fail(code);},
         onWarning:code=>{if(engine===dash) note(code);},
         onQualityFallback:height=>{
           if(engine!==dash) return;
-          qualityLimit=height+'p'; drawBadge();
-          emit('SWEET_QUALITY_APPLIED',{height,contentKey:data.contentKey,loadId:data.loadId});
+          qualityFallback(height, data);
         },
         onTracks:()=>{if(engine===dash) emit('SWEET_TRACKS_UPDATED');}});
       engine=dash;
-      startupTimer=setTimeout(()=>{if(engine===dash) fail('DASH_START_TIMEOUT');},45000);
+      watchStartup();
       dash.start();
       return;
     }
@@ -484,9 +543,9 @@
       engine = hls;
       if(recording && Hls.Events.LEVEL_PTS_UPDATED)
         hls.on(Hls.Events.LEVEL_PTS_UPDATED,()=>{ indexedFragments=null; fragmentAt=null; });
-      let startupAssistArmed = request.autoplay !== false;
+      let startupAssistArmed = wantsPlayback;
       hls.on(Hls.Events.BUFFER_APPENDED, () => {
-        if (!startupAssistArmed || engine !== hls || playedThisLoad || appendRecovery || video.seeking || video.ended) return;
+        if (!startupAssistArmed || !wantsPlayback || engine !== hls || playedThisLoad || appendRecovery || video.seeking || video.ended) return;
         try {
           const ranges = video.buffered;
           if (!ranges?.length) return;
@@ -531,9 +590,7 @@
       subtitlesOff = data.selectedSubtitleId === -1 || replacementTracks?.off === true;
       if (subtitlesOff) hls.subtitleDisplay = false;
       emit('BUFFERING', {isBuffering:true});
-      startupTimer = setTimeout(() => {
-        if (engine === hls) fail('START_TIMEOUT / ' + stage + (startupHint ? ' / ' + startupHint : ''));
-      }, 45000);
+      watchStartup();
       hls.on(Hls.Events.ERROR, (_, e) => {
         if (engine !== hls) return;
         if (e.fatal || e.type === 'keySystemError' || /^buffer/.test(e.details)) {
@@ -573,7 +630,7 @@
             : !entry ? 'UNMATCHED_SESSION' : entry.xhr.status ? 'HTTP_' + entry.xhr.status : 'NO_HTTP_STATUS';
           let usable = false;
           entry?.session?.keyStatuses?.forEach?.(status => { if (status === 'usable') usable = true; });
-          const policyReason=['DRM_LICENSE_TIMEOUT','DRM_LICENSE_NETWORK','DRM_CANCELLED'].includes(e.sweetLicenseReason)
+          const policyReason=['DRM_LICENSE_TIMEOUT','DRM_LICENSE_NETWORK','DRM_LICENSE_INVALID','DRM_CANCELLED'].includes(e.sweetLicenseReason)
             ? e.sweetLicenseReason : '';
           code += ' / ' + [reason, stage, policyReason, usable && 'USABLE', firstDrmError].filter(Boolean).join(' / ');
         }
@@ -587,9 +644,9 @@
             (recoverLive || typeof hls.recoverMediaError === 'function')) {
           attemptedAppendRecovery = true;
           note(recoverLive ? 'HLS:appendRecovery:live' : 'HLS:appendRecovery:start');
-          appendRecovery = {live:recoverLive, position:recoverLive ? null : resetPosition ? lastPlayingPosition : video.currentTime, resetPosition:!live && resetPosition, timer:setTimeout(() => {
-            if (engine === hls && appendRecovery) fail('bufferAppendError');
-          }, 15000)};
+          appendRecovery = {live:recoverLive, position:recoverLive ? null : resetPosition ? lastPlayingPosition : video.currentTime,
+            resetPosition:!live && resetPosition, timer:null};
+          watchRecovery();
           try {
             if (recoverLive) { hls.detachMedia(); hls.attachMedia(video); }
             else hls.recoverMediaError();
@@ -607,7 +664,7 @@
             hls.startLoad(Number.isFinite(edge) && edge > 0 ? edge : -1);
           }
           else if (appendRecovery.resetPosition) hls.startLoad(appendRecovery.position);
-          Promise.resolve(video.play()).catch(() => {});
+          if (wantsPlayback) Promise.resolve(video.play()).catch(() => {});
         }
       });
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
@@ -622,16 +679,16 @@
           if (choice) {
             hls.startLevel = choice.index;
             hls.loadLevel = choice.index; // Manual rendition, not an ABR index ceiling.
-            if (choice.height !== Number(data.maxHeight)) qualityLimit += ' (' + choice.height + 'p)';
+            if (choice.height !== Number(data.maxHeight)) qualityFallback(choice.height, data);
           } else if (hls.levels.length && hls.levels.every(level => !playableLevel(level))) {
             return fail('NO_SUPPORTED_VIDEO_RENDITION');
           } else qualityLimit += ' (Auto)';
         }
-        video.autoplay = request.autoplay !== false;
+        video.autoplay = wantsPlayback;
         if (video.autoplay) Promise.resolve().then(() => {
-          if (engine === hls) return video.play();
+          if (engine === hls && wantsPlayback) return video.play();
         }).catch(e => {
-          if (engine === hls && e.name !== 'AbortError') fail('PLAY_' + e.name);
+          if (engine === hls && wantsPlayback && e.name !== 'AbortError') fail('PLAY_' + e.name);
         });
       });
       hls.attachMedia(video);
@@ -660,7 +717,7 @@
     measureVideo();
     if (subtitlesOff) engine.subtitleTrack = -1;
     reportDuration();
-    if (current?.autoplay === false) { finishStartup(); mark('PAUSED'); }
+    if (!wantsPlayback) { finishStartup(); mark('PAUSED'); }
     const audioMatch = matchingRendition(engine.audioTracks, replacementTracks?.audio);
     emit('PLAYER_LOAD_COMPLETE', {
       replaceAudioId:Boolean(replacementTracks?.audio),
@@ -669,10 +726,20 @@
       matchedSubtitle:matchingRendition(engine.subtitleTracks, replacementTracks?.subtitle),
       off:replacementTracks?.off,
     });
+    if (pendingQuality && !loading) {
+      const selection = pendingQuality;
+      pendingQuality = null;
+      emit('SWEET_QUALITY_APPLIED', selection);
+    }
+  });
+  video.addEventListener('play', () => {
+    // dash.js may have queued autoplay before a newer pause command.
+    if (current && !wantsPlayback && !video.paused) video.pause();
   });
   video.addEventListener('playing', () => {
     if (!engine || loading || video.paused || video.ended || video.readyState < 2) return;
     playedThisLoad = true;
+    waitingForFirstFrame = false;
     rebuffering = false;
     finishStartup();
     mark('');
@@ -716,15 +783,29 @@
     // The element is reused: a queued event for A must not finish a loading B.
     // Read the final state before Cast v2's non-capturing listener can clear
     // src and call load() at queue end. Keep the SDK's default handling intact.
-    if (engine && !loading && video.ended) emit('MEDIA_FINISHED', {
+    if (!engine || loading || !video.ended) return;
+    waitingForFirstFrame = false;
+    finishStartup();
+    finishAppendRecovery();
+    emit('MEDIA_FINISHED', {
       endedReason:'END_OF_STREAM', currentMediaTime:video.currentTime, confirmedElementEnd:true,
     });
   }, true);
   const defaultStop = media.onStop.bind(media);
+  for (const [command, play] of [['onPlay',true],['onPause',false]]) {
+    const native = media[command];
+    if (typeof native === 'function') media[command] = event => {
+      setPlaybackIntent(play);
+      return native.call(media, event);
+    };
+  }
   const defaultSeek = media.onSeek?.bind(media);
   if (defaultSeek) media.onSeek = event => {
     if (Number.isFinite(event.data?.currentTime)) traceControlsRequest('CAST_SEEK_REQUEST');
+    if (event.data?.resumeState === 'PLAYBACK_START') setPlaybackIntent(true);
+    if (event.data?.resumeState === 'PLAYBACK_PAUSE') setPlaybackIntent(false);
     defaultSeek(event);
+    recoverySeek(event.data?.currentTime);
     if (engine && Number.isFinite(event.data?.currentTime))
       emit('REQUEST_SEEK', {requestData:event.data});
   };
@@ -790,8 +871,14 @@
     addEventListener(type, fn) { if (!listeners.has(type)) listeners.set(type, []); listeners.get(type).push(fn); },
     getAudioTracksManager: () => audio, getTextTracksManager: () => text,
     getDurationSec: () => video.duration, getCurrentTimeSec: () => video.currentTime,
-    getPlayerState: () => !current ? 'IDLE' : loading ? 'BUFFERING' : video.paused ? 'PAUSED' : rebuffering ? 'BUFFERING' : 'PLAYING',
-    play: () => video.play(), pause: () => video.pause(), seek: t => { video.currentTime = t; },
+    getPlayerState() {
+      if (!current) return 'IDLE';
+      if (loading) return wantsPlayback ? 'BUFFERING' : 'PAUSED';
+      return video.paused ? 'PAUSED' : rebuffering ? 'BUFFERING' : 'PLAYING';
+    },
+    play: () => { setPlaybackIntent(true); return video.play(); },
+    pause: () => { setPlaybackIntent(false); video.pause(); },
+    seek: t => { video.currentTime = t; recoverySeek(t); },
     stop: () => { clear(); media.resetMediaElement('CANCELLED'); emit('REQUEST_STOP'); },
   };
   const context = {
@@ -813,7 +900,11 @@
           let msg = event.data;
           if (typeof msg === 'string') { try { msg = JSON.parse(msg); } catch (_) { return; } }
           const active = current && playbackData(current);
-          if ((msg?.type === 'request-tracks' || msg?.type === 'quality-catalog') &&
+          // Web reconnect sends unscoped request-tracks, followed by scoped
+          // language even when the channel has no quality catalog to publish.
+          const handshake = msg?.type === 'request-tracks' || msg?.type === 'quality-catalog' ||
+            (msg?.type === 'set-ui-language' && typeof msg.uiLanguage === 'string' && msg.uiLanguage.trim());
+          if (handshake &&
               !loadOwner && event.senderId && active?.contentKey &&
               msg.contentKey === active.contentKey && Number.isFinite(msg.loadId) && msg.loadId === active.loadId)
             loadOwner = event.senderId;
@@ -826,17 +917,20 @@
     },
     sendCustomMessage(ns, id, msg) {
       const bus = buses.get(ns);
-      if (ownerActions.has(msg?.type)) {
-        if (loadOwner) bus?.send(loadOwner, msg);
-      } else if (id) bus?.send(id, msg);
-      else bus?.broadcast(msg);
+      if (!bus) return false;
+      if (ownerActions.has(msg?.type)) return loadOwner ? bus.send(loadOwner, msg) : false;
+      // receiver-error may trigger a new live/quality LOAD. The original owner
+      // is captured before clear(); never let two joined senders both retry.
+      if (msg?.type === 'receiver-error' && !id) return false;
+      if (id) return bus.send(id, msg);
+      return bus.broadcast(msg);
     },
     start: () => { mark('WAIT_LOAD'); transport.start(); }, stop: () => transport.stop(),
   };
   window.cast.framework = {
     CastReceiverContext:{getInstance:() => context}, CastReceiverOptions:class {},
     system:{MessageType:{JSON:'JSON'}}, events:{
-      EventType:keys('ERROR PLAYER_LOAD_COMPLETE REQUEST_STOP BUFFERING MEDIA_FINISHED MEDIA_STATUS PAUSE PLAYING TIME_UPDATE REQUEST_SEEK SWEET_TRACKS_UPDATED SWEET_QUALITY_APPLIED'),
+      EventType:keys('ERROR PLAYER_LOAD_COMPLETE REQUEST_STOP BUFFERING MEDIA_FINISHED MEDIA_STATUS PAUSE PLAYING TIME_UPDATE REQUEST_SEEK SWEET_TRACKS_UPDATED SWEET_QUALITY_APPLIED SWEET_SENDER_DISCONNECTED'),
       EndedReason:{END_OF_STREAM:'END_OF_STREAM'},
     }, messages:{
       MessageType:Object.fromEntries([...supportedInterceptors].map(key => [key, key])), PlayerState:keys('IDLE BUFFERING PLAYING PAUSED'),

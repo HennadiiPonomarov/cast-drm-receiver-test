@@ -1,6 +1,6 @@
 {
   "bomFormat":"CycloneDX","specVersion":"1.5","version":1,
-  "metadata":{"component":{"type":"application","name":"sweet-cast-receiver","version":"0.0.9"}},
+  "metadata":{"component":{"type":"application","name":"sweet-cast-receiver","version":"0.0.10"}},
   "components":[
     {"type":"library","name":"hls.js","version":"1.7.3","purl":"pkg:npm/hls.js@1.7.3",
      "description":"SWEET site progressive build plus receiver-only Widevine transport hooks; not identical to npm dist.",

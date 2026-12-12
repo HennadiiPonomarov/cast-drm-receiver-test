@@ -21,11 +21,28 @@
     }).catch(e => { pending = null; throw e; });
     return pending;
   }
-  window.createSweetDash = ({video,url,data,live,autoplay,start,onError,onTracks,onWarning,onQualityFallback}) => {
-    let player, ready=false, closed=false, warnedText=false;
+  window.createSweetDash = ({video,url,data,live,autoplay,shouldPlay,start,onError,onTracks,onWarning,onQualityFallback}) => {
+    let player, ready=false, closed=false, warnedText=false, autoEnabled=true;
     const abort = new AbortController();
-    const list = type => ready ? player.getTracksFor(type) || [] : [];
+    const wantsPlay = () => (shouldPlay ? shouldPlay() : autoplay) !== false;
+    // The stream may already be detached when the next LOAD snapshots its tracks.
+    function readTrack(read,fallback) {
+      if (!ready) return fallback;
+      try { return read() ?? fallback; } catch (_) { return fallback; }
+    }
+    const list = type => readTrack(()=>player.getTracksFor(type),[]);
     const tracks = type => list(type).map(t=>({lang:t.lang,name:t.labels?.[0]?.text || t.lang || ''}));
+    function currentAudioIndex() {
+      const current=readTrack(()=>player.getCurrentTrackFor('audio'),null);
+      if (!current) return -1;
+      const audio=list('audio'), exact=audio.indexOf(current);
+      if (exact>=0) return exact;
+      // AdaptationSet@id is optional. Its index is not the position in
+      // getTracksFor(), which excludes tracks without usable keys.
+      if (current.id==null) return Number.isInteger(current.index)
+        ? audio.findIndex(t=>t.id==null && t.index===current.index) : -1;
+      return audio.findIndex(t=>t.id===current.id);
+    }
     function supportsVideo(rep) {
       const mse=window.MediaSource || window.ManagedMediaSource;
       const mime=rep.mimeType || rep.mediaInfo?.mimeType;
@@ -36,7 +53,7 @@
     function quality(height, options=[], initial=false) {
       if (!ready) return false;
       const auto = !(height > 0);
-      const reps = (player.getRepresentationsByType('video') || [])
+      const reps = readTrack(()=>player.getRepresentationsByType('video'),[])
         .filter(rep=>rep.id != null && Number.isFinite(rep.height) && rep.height > 0 && supportsVideo(rep));
       if (!reps.length) return false;
       if (auto && !initial && options.some(option=>option.maxHeight > 0 &&
@@ -47,29 +64,43 @@
         const actualHeight=(sorted.filter(r=>r.height <= height).pop() || sorted[0]).height;
         choices=reps.filter(r=>r.height===actualHeight);
       }
-      const current=!auto && player.getCurrentRepresentationForType?.('video');
+      const current=!auto && readTrack(()=>player.getCurrentRepresentationForType?.('video'),null);
       const family=r=>r.codecFamily || r.codecs?.split('.')[0];
       const rep=(current && (choices.find(r=>r.id===current.id) ||
         (current.codecs && choices.find(r=>r.codecs===current.codecs)) ||
         (family(current) && choices.find(r=>family(r)===family(current))))) || choices[0];
       if (!auto && !rep) return false;
-      player.updateSettings({streaming:{abr:{autoSwitchBitrate:{video:auto}}}});
-      if (rep && !auto) {
-        player.setRepresentationForTypeById('video',rep.id);
-        if (initial && rep.height !== height) onQualityFallback?.(rep.height);
+      const setAuto=value=>player.updateSettings({streaming:{abr:{autoSwitchBitrate:{video:value}}}});
+      try {
+        setAuto(auto);
+        if (!auto) player.setRepresentationForTypeById('video',rep.id);
+      } catch (_) {
+        // A period can end between reading the ladder and switching it.
+        if (!closed && auto!==autoEnabled) try { setAuto(autoEnabled); } catch (_) {}
+        return false;
       }
+      if (closed) return false;
+      autoEnabled=auto;
+      if (!auto && initial && rep.height !== height) onQualityFallback?.(rep.height);
       return true;
     }
     return {
       dash:true, quality,
       get audioTracks(){return tracks('audio');}, get subtitleTracks(){return tracks('text');},
-      get audioTrack(){return ready ? list('audio').findIndex(t=>t.id===player.getCurrentTrackFor('audio')?.id) : -1;},
+      get audioTrack(){return currentAudioIndex();},
       set audioTrack(n){const t=list('audio')[n]; if(t) player.setCurrentTrack(t);},
-      get subtitleTrack(){return ready ? player.getCurrentTextTrackIndex() : -1;},
-      set subtitleTrack(n){if(ready) player.setTextTrack(n);},
+      get subtitleTrack(){return readTrack(()=>player.getCurrentTextTrackIndex(),-1);},
+      set subtitleTrack(n){if(ready && (n===-1 || list('text')[n])) player.setTextTrack(n);},
       // Unlike reset(), dash.js 5.3 destroy() also releases the private factory
       // context, VideoModel and adapter. Each LOAD creates its own player.
-      destroy(){if(closed)return; closed=true; ready=false; abort.abort(); const previous=player; player=null; previous?.destroy();},
+      destroy(){
+        if(closed)return;
+        closed=true; ready=false; abort.abort();
+        const previous=player; player=null;
+        // destroy() itself calls attachSource(null), which throws when MSE
+        // initialization failed. Do not lose the original error or the next LOAD.
+        try { previous?.destroy(); } catch (_) { onWarning?.('DASH_TEARDOWN_FAILED'); }
+      },
       async start(){
         let stage='DASH_LIBRARY_UNAVAILABLE';
         try {
@@ -105,8 +136,9 @@
             }
             onTracks();
           });
-          video.autoplay=autoplay;
-          player.initialize(video,undefined,autoplay);
+          const initialPlay=wantsPlay();
+          video.autoplay=initialPlay;
+          player.initialize(video,undefined,initialPlay);
           if(closed) return;
           if(drm?.licenseUrl){
             const protection={serverURL:drm.licenseUrl};
@@ -119,6 +151,12 @@
             player.setProtectionData({'com.widevine.alpha':protection});
           }
           stage='DASH_LOAD_FAILED';
+          // dash.js snapshots autoPlay when attaching the source. A Cast command
+          // can arrive during either the library or the certificate fetch.
+          if(closed) return;
+          const play=wantsPlay();
+          video.autoplay=play;
+          if(play!==initialPlay) player.setAutoPlay(play);
           if(!closed) player.attachSource(url,!live && Number.isFinite(start) && start>=0 ? start : undefined);
         } catch (_) {if(!closed) onError(stage);}
       }
