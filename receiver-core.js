@@ -226,7 +226,7 @@
   function messageMatchesPlayback(message, presentation) {
     if (!presentation || !message) return false;
     const contentKey = String(message.contentKey || '');
-    if (contentKey && contentKey !== presentation.contentKey) return false;
+    if (!contentKey || contentKey !== presentation.contentKey) return false;
     // Older senders do not include loadId. New senders must identify the
     // exact replacement LOAD, not just the movie/channel being played.
     if (!Object.prototype.hasOwnProperty.call(message, 'loadId')) return true;
@@ -337,6 +337,39 @@
     };
   }
 
+  // Keep opaque signed queries unchanged. Only the local, same-origin test server
+  // may serve cleartext; never let a production LOAD inherit that exception.
+  function resourceUrl(raw, base, upgrade = false, page = globalThis.location?.href) {
+    if (typeof raw !== 'string' || !raw || /[\u0000-\u0020\u007f\\]/.test(raw)) return '';
+    try {
+      const url = new URL(raw, base || undefined);
+      if (url.username || url.password) return '';
+      if (url.protocol === 'http:' && page && ['localhost','127.0.0.1','[::1]'].includes(url.hostname)
+          && url.origin === new URL(page).origin) return url.href;
+      if (upgrade && url.protocol === 'http:') url.protocol = 'https:';
+      return url.protocol === 'https:' ? url.href : '';
+    } catch (_) { return ''; }
+  }
+
+  function safePlaybackCode(value, hls = globalThis.Hls) {
+    if (typeof value !== 'string' && !Number.isSafeInteger(value)) return 'UNKNOWN';
+    const fixed = new Set(('UNKNOWN ERROR HLS_ERROR HLS_LIBRARY_UNAVAILABLE HLS_NOT_SUPPORTED HLS_SUPPORT_CHECK_FAILED ' +
+      'HLS_LOAD_FAILED CAST_LOAD_INIT_FAILED CAST_MEDIA_MISSING MEDIA_URL_INVALID WIDEVINE_LICENSE_MISSING NO_SUPPORTED_VIDEO_RENDITION ' +
+      'DASH_LIBRARY_UNAVAILABLE DASH_START_TIMEOUT DASH_INIT_FAILED DASH_CERTIFICATE_FAILED DASH_LOAD_FAILED ' +
+      'START_TIMEOUT LOAD MANIFEST MEDIA PAUSED KID_NOT_IN_PLAYLIST INIT_BOX KEY_FORMAT NO_LICENSE_URL ' +
+      'BEFORE_LICENSE UNMATCHED_SESSION NO_HTTP_STATUS USABLE DRM_POLICY_UNAVAILABLE DRM_URL_INVALID ' +
+      'DRM_ENDPOINT_INVALID DRM_LICENSE_HEADERS_UNSUPPORTED DRM_LICENSE_TIMEOUT DRM_LICENSE_NETWORK DRM_CANCELLED ' +
+      'NotSupportedError InvalidStateError QuotaExceededError NotAllowedError OperationError TypeError').split(' '));
+    const knownDetails = new Set(Object.values(hls?.ErrorDetails || {}));
+    const knownEvents = new Set(Object.values(hls?.Events || {}));
+    return String(value).slice(0,240).split(' / ').slice(0,5).map(token => {
+      if (fixed.has(token) || knownDetails.has(token) ||
+        /^(?:\d{1,5}|HTTP_[1-5]\d\d|VIDEO_ERROR_[1-4]|DASH_ERROR_(?:\d{1,4}|UNKNOWN)|PLAY_(?:NotAllowedError|NotSupportedError|AbortError))$/.test(token)) return token;
+      const m = /^internalException:([a-zA-Z0-9]+):(TypeError|RangeError|ReferenceError|InvalidStateError|NotSupportedError|Error)(?::\d{1,8}:\d{1,8})?$/.exec(token);
+      return m && (m[1] === 'EVENT' || knownEvents.has(m[1])) ? token : 'UNKNOWN';
+    }).join(' / ');
+  }
+
   function imageTrackUrl(master, base) {
     let best = null, rank = -Infinity;
     for (const line of master.split(/\r?\n/)) {
@@ -344,12 +377,62 @@
       const attrs = Object.fromEntries(Array.from(line.slice(line.indexOf(':') + 1)
         .matchAll(/(?:^|,)([A-Z0-9-]+)=(?:"([^"]*)"|([^,]*))/g), m => [m[1], m[2] ?? m[3]]));
       if (attrs.CODECS !== 'jpeg' || !attrs.URI) continue;
-      const url = new URL(attrs.URI, base);
+      const url = resourceUrl(attrs.URI, base, true);
       const height = Number((attrs.RESOLUTION || '').split('x')[1]) || 0;
       const score = height >= 360 ? 1e6 - height : height;
-      if (/^https?:$/.test(url.protocol) && score > rank) { best = url.href; rank = score; }
+      if (url && score > rank) { best = url; rank = score; }
     }
     return best;
+  }
+
+  // No response.text() fallback: without a streaming reader we cannot bound
+  // a chunked body. Thumbnails are optional; A/V playback never needs them.
+  async function readPreviewPlaylist(response, signal, limit=4*1024*1024) {
+    const body=response.body;
+    if (!body?.getReader || typeof TextDecoder==='undefined') {
+      try { await body?.cancel?.(); } catch (_) {}
+      throw new Error('PREVIEW_STREAM_UNAVAILABLE');
+    }
+    const reader=body.getReader();
+    let bytes=new Uint8Array(0), length=0, complete=false;
+    try {
+      if(Number(response.headers?.get?.('Content-Length'))>limit) throw new Error('PREVIEW_LIMIT');
+      while(true) {
+        if(signal?.aborted) throw new Error('PREVIEW_CANCELLED');
+        const {done,value}=await reader.read();
+        if(done) {complete=true; break;}
+        if(value.byteLength>limit-length) throw new Error('PREVIEW_LIMIT');
+        const total=length+value.byteLength;
+        if(total>bytes.length) {
+          const next=new Uint8Array(Math.min(limit,Math.max(8192,total,bytes.length*2)));
+          next.set(bytes); bytes=next;
+        }
+        bytes.set(value,length); length=total;
+      }
+      if(signal?.aborted) throw new Error('PREVIEW_CANCELLED');
+      return new TextDecoder().decode(bytes.subarray(0,length));
+    } finally {
+      try { if(!complete) await reader.cancel(); } catch (_) {}
+      reader.releaseLock?.();
+    }
+  }
+
+  // EPG is already a parsed Cast LOAD (not an HTTP body). Bound the copy and
+  // keep the active programme in the centre even if its sender index is large.
+  function epgWindow(raw, activeIndex, previous) {
+    const supplied=Array.isArray(raw), input=supplied?raw:(previous?.epgItems || []);
+    const oldOffset=supplied?0:(previous?.epgWindowOffset || 0);
+    const previousGlobal=previous?.activeEpgIndex>=0 ?
+      previous.activeEpgIndex+(previous.epgWindowOffset || 0) : -1;
+    const global=Number.isSafeInteger(Number(activeIndex)) && activeIndex!=null ? Number(activeIndex) : previousGlobal;
+    const active=global-oldOffset;
+    const max=256, valid=active>=0 && active<input.length;
+    const offset=Math.min(Math.max(0,input.length-max),Math.max(0,(valid?active:0)-(max>>1)));
+    const epgItems=input.slice(offset,offset+max).map(item=>({
+      title: typeof item?.title==='string'?item.title.slice(0,512):'',
+      start: Number(item?.start)||0, end: Number(item?.end)||0,
+    }));
+    return {epgItems,activeEpgIndex:valid?active-offset:-1,epgWindowOffset:oldOffset+offset};
   }
 
   function imagePlaylist(body, base) {
@@ -364,9 +447,9 @@
       else if (line === '#EXT-X-GAP') gap = true;
       else if (line.startsWith('#EXTINF:')) duration = Number(line.slice(8).split(',')[0]);
       else if (line && !line.startsWith('#')) {
-        const url = new URL(line, base);
-        if (!Number.isFinite(duration) || duration <= 0 || !/^https?:$/.test(url.protocol)) return null;
-        frames.push({start, date, duration, imageUrl:gap ? '' : url.href});
+        const url = resourceUrl(line, base, true);
+        if (!Number.isFinite(duration) || duration <= 0 || !url) return null;
+        frames.push({start, date, duration, imageUrl:gap ? '' : url});
         start += duration; date += duration * 1000; duration = NaN; gap = false;
       }
     }
@@ -384,9 +467,8 @@
         typeof descriptor.image_url !== 'string' || !descriptor.image_url.trim()) {
       return {cues: [], sprite: null};
     }
-    const url = new URL(descriptor.image_url, baseUrl);
-    if (url.protocol === 'http:') url.protocol = 'https:';
-    return {cues: [], sprite: url.protocol === 'https:' ? {imageUrl: url.href, cols, rows, interval} : null};
+    const url = resourceUrl(descriptor.image_url, baseUrl, true);
+    return {cues: [], sprite: url ? {imageUrl:url, cols, rows, interval} : null};
   }
 
   function createScrubPause(isPaused, pause, play) {
@@ -427,9 +509,10 @@
   }
 
   return Object.freeze({
+    resourceUrl, safePlaybackCode,
     createScrubPause,
     parseThumbnailManifest,
-    imageTrackUrl, imagePlaylist,
+    imageTrackUrl, imagePlaylist, readPreviewPlaylist, epgWindow,
     playbackSeekWindow,
     remoteSeekDirection,
     isRawAndroidRemoteKey,

@@ -27016,6 +27016,7 @@ return _createClass(BufferController, [{
       var config = this.config;
       config.requestMediaKeySystemAccessFunc = null;
       config.licenseXhrSetup = config.licenseResponseCallback = undefined;
+      config.sweetRequestLicense = config.sweetFetchCertificate = undefined;
       config.drmSystems = config.drmSystemOptions = {};
       // @ts-ignore
       this.hls = this.config = null;
@@ -27762,13 +27763,18 @@ return _createClass(BufferController, [{
     _proto2.fetchServerCertificate = function fetchServerCertificate(keySystem) {
       var config = this.config;
       var Loader = config.loader;
-      var certLoader = new Loader(config);
       var url = getServerCertificateUrl(keySystem, config);
       if (!url) {
         this.log("No Server Certificate in config.drmSystems[\"" + keySystem + "\"]");
         return Promise.resolve();
       }
       this.log("Fetching server certificate for \"" + keySystem + "\"");
+      if (typeof config.sweetFetchCertificate === 'function') {
+        return config.sweetFetchCertificate(url).catch(function () {
+          throw new EMEKeyError({type: ErrorTypes.KEY_SYSTEM_ERROR, details: ErrorDetails.KEY_SYSTEM_SERVER_CERTIFICATE_REQUEST_FAILED, fatal: true}, 'DRM_CERTIFICATE_FAILED');
+        });
+      }
+      var certLoader = new Loader(config);
       return new Promise(function (resolve, reject) {
         var loaderContext = {
           type: LoaderContextType.SERVER_CERTIFICATE,
@@ -27935,6 +27941,26 @@ return _createClass(BufferController, [{
         var requestEmitter = context.keyRequests[levelKey.uri];
         if (!requestEmitter) {
           return reject(new Error("License emitter removed"));
+        }
+        // SWEET Cast: opt-in policy for Widevine only; other configurations retain upstream behavior.
+        if (context.keySystem === 'com.widevine.alpha' && typeof _this18.config.sweetRequestLicense === 'function') {
+          var previous = requestEmitter.licenseXhr;
+          if (previous && previous.readyState !== 4) {
+            // A second CDM message must not abort an in-flight renewal on the same live session.
+            previous.promise.then(function () {
+              if (!_this18.hls || !context.mediaKeysSession || context.keyRequests[levelKey.uri] !== requestEmitter) throw new Error('DRM_CANCELLED');
+              return _this18.requestLicense(context, levelKey, licenseChallenge);
+            }).then(resolve, reject);
+            return;
+          }
+          var operation = _this18.config.sweetRequestLicense(url, licenseChallenge, context, levelKey);
+          requestEmitter.licenseXhr = operation; // reset()/destroy() also cancel a pending backoff.
+          operation.promise.then(resolve, function (error) {
+            reject(new EMEKeyError({type: ErrorTypes.KEY_SYSTEM_ERROR, details: ErrorDetails.KEY_SYSTEM_LICENSE_REQUEST_FAILED,
+              decryptdata: levelKey, fatal: true, sweetLicenseReason: error.code,
+              response: {code: error.status || 0}}, error.code || 'DRM_LICENSE_FAILED'));
+          });
+          return;
         }
         _this18.log("Sending license request to URL: " + url);
         var keyLoadPolicy = _this18.config.keyLoadPolicy.default;

@@ -108,6 +108,7 @@ let playbackEnded = false;
 let currentPresentation = null;
 let thumbnailCues = [];
 let thumbnailRequestId = 0;
+let thumbnailPlaylistRequest = null;
 let pendingThumbnailPlaylist = '';
 let thumbnailSprite = null;
 let thumbnailRenderReported = false;
@@ -120,6 +121,7 @@ let senderSeekObserved = false;
 const scrubPause = receiverCore.createScrubPause(isPlaybackPaused,
   () => playerManager.pause(), () => playerManager.play());
 let controlsGeneration = 0;
+let closeAfterRemoteStop = null;
 let menuSection = 'audio';
 let menuSelection = 0;
 let menuFocusArea = 'list';
@@ -247,6 +249,16 @@ function usesNativeControls() {
 }
 
 function detectCastDpadUi() {
+  // Prefer positive platform capabilities. Keep touch and hybrid displays usable;
+  // private module detection is only a fallback on older v2 implementations.
+  try {
+    const caps = globalThis.cast?.receiver?.CastReceiverManager?.getInstance()?.getDeviceCapabilities?.();
+    if (caps?.touch_input_supported === true) return;
+    if (caps?.dpad_input_supported === true && caps.touch_input_supported === false) {
+      document.documentElement.setAttribute('data-cast-dpad-ui', '');
+      return;
+    }
+  } catch (_) { /* Some OEMs do not expose capabilities until start. */ }
   // V2 uses the same <touch-controls> tag for TVs and touch displays.
   // Match Google's actual TV module, not a UA string, generic tag or SHOW request.
   const isTvModule = script => script?.tagName === 'SCRIPT' &&
@@ -546,7 +558,7 @@ function resolveControlsUiProfile() {
   try {
     overlayProbe = controls.hasMediaControlsOverlay();
   } catch (error) {
-    console.warn('[SWEET Receiver] Cannot start native controls detection', error);
+    console.warn('[SWEET Receiver] Cannot start native controls detection');
     setControlsUiProfile(CONTROLS_UI_PROFILE.CUSTOM);
     return;
   }
@@ -560,7 +572,7 @@ function resolveControlsUiProfile() {
         : CONTROLS_UI_PROFILE.CUSTOM);
     })
     .catch(error => {
-      console.warn('[SWEET Receiver] Cannot detect native controls overlay', error);
+      console.warn('[SWEET Receiver] Cannot detect native controls overlay');
       if (controlsUiProfile === CONTROLS_UI_PROFILE.PENDING) {
         setControlsUiProfile(CONTROLS_UI_PROFILE.CUSTOM);
       }
@@ -1322,7 +1334,7 @@ function sendReceiverMessage(payload) {
   try {
     context.sendCustomMessage(TRACKS_CHANNEL, undefined, payload);
   } catch (error) {
-    console.warn('[SWEET Receiver] Cannot notify sender', error);
+    console.warn('[SWEET Receiver] Cannot notify sender');
   }
 }
 
@@ -1409,10 +1421,7 @@ function formatTimelineTime(position) {
 }
 
 function secureMediaUrl(value) {
-  if (!value || typeof value !== 'string') {
-    return '';
-  }
-  return value.replace(/^http:\/\//i, 'https://');
+  return receiverCore.resourceUrl(value, document.baseURI, true);
 }
 
 function metadataImage(metadata) {
@@ -1580,16 +1589,7 @@ function presentationFor(media, customData = {}) {
     programmeEnd: Number(customData.programmeEnd)
       || previousPresentation?.programmeEnd
       || 0,
-    epgItems: Array.isArray(customData.epgItems)
-      ? customData.epgItems.map(item => ({
-        title: String(item?.title || ''),
-        start: Number(item?.start) || 0,
-        end: Number(item?.end) || 0,
-      }))
-      : (previousPresentation?.epgItems || []).map(item => ({...item})),
-    activeEpgIndex: Number.isFinite(Number(customData.activeEpgIndex))
-      ? Number(customData.activeEpgIndex)
-      : (previousPresentation?.activeEpgIndex ?? -1),
+    ...receiverCore.epgWindow(customData.epgItems,customData.activeEpgIndex,previousPresentation),
     thumbnailsPlaylistUrl: secureMediaUrl(customData.thumbnailsPlaylistUrl || '')
       || previousPresentation?.thumbnailsPlaylistUrl
       || '',
@@ -1633,17 +1633,6 @@ function suppressNativeOverlayText(media) {
   Object.assign(media.metadata, metadata);
 }
 
-function formatProgrammeTime(epochSeconds) {
-  const value = Number(epochSeconds);
-  if (!Number.isFinite(value) || value <= 0) {
-    return '';
-  }
-  const date = new Date(value * 1000);
-  return [date.getHours(), date.getMinutes()]
-    .map(part => String(part).padStart(2, '0'))
-    .join(':');
-}
-
 function renderPlaybackArtwork(element) {
   if (!element) return;
   const channel = currentPresentation?.isLive || currentPresentation?.isRecording;
@@ -1685,46 +1674,22 @@ function renderChannelInfo() {
   if (isLive) {
     return;
   }
-  let items = currentPresentation.epgItems || [];
-  let activeIndex = currentPresentation.activeEpgIndex;
-  if (items.length === 0 && currentPresentation.programmeTitle) {
-    items = [{
-      title: currentPresentation.programmeTitle,
-      start: currentPresentation.programmeStart,
-      end: currentPresentation.programmeEnd,
-    }];
-    activeIndex = 0;
-  }
-  if (isRecording) {
-    const activeItem = items[activeIndex] || items[0];
-    const programmeTitle = currentPresentation.programmeTitle
-      || activeItem?.title
-      || '';
-    if (!programmeTitle) {
-      channelEpgElement.hidden = true;
-      return;
-    }
-    const row = document.createElement('div');
-    row.className = 'receiver-channel-epg-row recording-title';
-    const title = document.createElement('span');
-    title.className = 'receiver-channel-epg-title';
-    title.textContent = programmeTitle;
-    row.append(title);
-    channelEpgElement.append(row);
+  // Only a recording can reach this point: live hides its EPG and VOD
+  // hides this entire panel. Render exactly the current title.
+  const items = currentPresentation.epgItems || [];
+  const activeItem = items[currentPresentation.activeEpgIndex] || items[0];
+  const programmeTitle = currentPresentation.programmeTitle || activeItem?.title;
+  if (!programmeTitle) {
+    channelEpgElement.hidden = true;
     return;
   }
-  items.forEach((item, index) => {
-    const row = document.createElement('div');
-    row.className = 'receiver-channel-epg-row';
-    row.classList.toggle('active', index === activeIndex);
-    const time = document.createElement('span');
-    time.textContent = formatProgrammeTime(item.start);
-    const title = document.createElement('span');
-    title.className = 'receiver-channel-epg-title';
-    title.textContent = item.title;
-    row.append(time, title);
-    channelEpgElement.append(row);
-  });
+  const row = document.createElement('div');
+  row.className = 'receiver-channel-epg-row recording-title';
+  const title = document.createElement('span');
+  title.className = 'receiver-channel-epg-title';
+  title.textContent = programmeTitle;
+  row.append(title);
+  channelEpgElement.append(row);
 }
 
 function pausePresentationKey() {
@@ -2245,7 +2210,7 @@ function syncSubtitleStyleState() {
       playerManager.getTextTracksManager().getTextTracksStyle(),
       false);
   } catch (error) {
-    console.warn('[SWEET Receiver] Subtitle style is not ready', error);
+    console.warn('[SWEET Receiver] Subtitle style is not ready');
   }
 }
 
@@ -2293,7 +2258,7 @@ function applySubtitleStyle(markDirty = true, notifySender = markDirty) {
       notifySubtitleStyleApplied();
     }
   } catch (error) {
-    console.warn('[SWEET Receiver] Cannot apply subtitle style', error);
+    console.warn('[SWEET Receiver] Cannot apply subtitle style');
   }
 }
 
@@ -2302,14 +2267,14 @@ function applyReceiverOwnedSubtitleStyle() {
   try {
     activeIds = playerManager.getTextTracksManager().getActiveIds();
   } catch (error) {
-    console.warn('[SWEET Receiver] Subtitle tracks are not ready', error);
+    console.warn('[SWEET Receiver] Subtitle tracks are not ready');
   }
   applySubtitleStyle(false, false);
   if (activeIds.length > 0) {
     try {
       playerManager.getTextTracksManager().setActiveByIds(activeIds);
     } catch (error) {
-      console.warn('[SWEET Receiver] Cannot preserve subtitle track', error);
+      console.warn('[SWEET Receiver] Cannot preserve subtitle track');
     }
   }
   scheduleSubtitleStyleRestore(activeIds);
@@ -2350,7 +2315,7 @@ function scheduleSubtitleStyleRestore(expectedIds) {
         manager.setActiveByIds(activeIds);
       }
     } catch (error) {
-      console.warn('[SWEET Receiver] Subtitle activation is not ready', error);
+      console.warn('[SWEET Receiver] Subtitle activation is not ready');
     }
     attempt += 1;
     if (attempt < SUBTITLE_STYLE_RETRY_DELAYS_MS.length) {
@@ -3052,6 +3017,7 @@ function parseThumbnailVtt(text, playlistUrl) {
 }
 
 function prepareThumbnailCues(playlistUrl, sprite = null) {
+  cancelThumbnailPlaylistRequest();
   pendingThumbnailImage = null;
   ++thumbnailRequestId;
   pendingThumbnailPlaylist = playlistUrl || '';
@@ -3070,13 +3036,25 @@ function prepareThumbnailCues(playlistUrl, sprite = null) {
   });
 }
 
+function cancelThumbnailPlaylistRequest() {
+  if (!thumbnailPlaylistRequest) return;
+  const {controller,timer} = thumbnailPlaylistRequest;
+  thumbnailPlaylistRequest = null;
+  clearTimeout(timer);
+  controller.abort();
+}
+
 async function loadPendingThumbnailCues() {
   const playlistUrl = pendingThumbnailPlaylist;
   if (!playlistUrl) return;
   pendingThumbnailPlaylist = '';
   const requestId = thumbnailRequestId;
+  const controller = new AbortController();
+  const request = {controller,timer:setTimeout(()=>controller.abort(), 5000)};
+  thumbnailPlaylistRequest = request;
   try {
-    const response = await fetch(playlistUrl, {credentials: 'omit'});
+    const response = await fetch(playlistUrl, {credentials: 'omit', signal:controller.signal});
+    if (controller.signal.aborted || requestId !== thumbnailRequestId) return;
     if (!response.ok) {
       if (requestId !== thumbnailRequestId) {
         return;
@@ -3090,8 +3068,8 @@ async function loadPendingThumbnailCues() {
       });
       return;
     }
-    const body = await response.text();
-    if (requestId === thumbnailRequestId) {
+    const body = await receiverCore.readPreviewPlaylist(response, controller.signal);
+    if (!controller.signal.aborted && requestId === thumbnailRequestId) {
       const {cues, sprite} = receiverCore.parseThumbnailManifest(body, response.url || playlistUrl, parseThumbnailVtt);
       thumbnailCues = cues;
       if (sprite) thumbnailSprite = sprite;
@@ -3116,6 +3094,9 @@ async function loadPendingThumbnailCues() {
       cueCount: 0,
     });
     // A missing thumbnail preview must not affect playback.
+  } finally {
+    clearTimeout(request.timer);
+    if (thumbnailPlaylistRequest === request) thumbnailPlaylistRequest = null;
   }
 }
 
@@ -3477,7 +3458,9 @@ function showIdle() {
 }
 
 function enterStoppedState() {
+  if (playbackStopped && !currentPresentation) return;
   receiverQualitySwitch = null;
+  cancelThumbnailPlaylistRequest();
   pendingThumbnailPlaylist = '';
   ++thumbnailRequestId;
   playbackStopped = true;
@@ -3499,6 +3482,8 @@ function enterStoppedState() {
 }
 
 function stopPlaybackFromRemote() {
+  if (playbackStopped && !currentPresentation) return;
+  const generation = controlsGeneration;
   // CAF resets its clock during stop; take the handoff position beforehand.
   if (currentPresentation && !currentPresentation.isLive) {
     const position = playerManager.getCurrentTimeSec();
@@ -3513,13 +3498,15 @@ function stopPlaybackFromRemote() {
   try {
     playerManager.stop();
   } catch (error) {
-    console.warn('[SWEET Receiver] Cannot stop playback', error);
+    console.warn('[SWEET Receiver] Cannot stop playback');
   }
-  setTimeout(() => {
+  closeAfterRemoteStop = setTimeout(() => {
+    closeAfterRemoteStop = null;
+    if (generation !== controlsGeneration || !playbackStopped || currentPresentation) return;
     try {
       context.stop();
     } catch (error) {
-      console.warn('[SWEET Receiver] Cannot close receiver', error);
+      console.warn('[SWEET Receiver] Cannot close receiver');
     }
   }, 120);
 }
@@ -3635,7 +3622,7 @@ function sendTrackCatalog(onlyIfChanged = false) {
       subtitleId: reportedSubtitleId,
     });
   } catch (error) {
-    console.warn('[SWEET Receiver] Track catalog is not ready', error);
+    console.warn('[SWEET Receiver] Track catalog is not ready');
   }
 }
 
@@ -3706,7 +3693,7 @@ function restoreRequestedTrackSelection() {
     }
     return ready;
   } catch (error) {
-    console.warn('[SWEET Receiver] Requested tracks are not ready', error);
+    console.warn('[SWEET Receiver] Requested tracks are not ready');
     return false;
   }
 }
@@ -4507,6 +4494,7 @@ playerManager.setMessageInterceptor(cast.framework.messages.MessageType.LOAD, lo
   }
   setReceiverUiLanguage(hasOwn(mediaSettings, 'uiLanguage') ? mediaSettings.uiLanguage : requestSettings.uiLanguage);
   const previousKey = currentPresentation?.contentKey;
+  closeAfterRemoteStop = clearTimer(closeAfterRemoteStop);
   observeReceiverVideo(null);
   controlsGeneration += 1;
   ensureReceiverKeyFocus();
@@ -4601,12 +4589,14 @@ if (cast.framework.messages.MessageType.SET_PLAYBACK_RATE) {
   });
 }
 
-playerManager.setMessageInterceptor(
+if (cast.framework.messages.MessageType.EDIT_TRACKS_INFO) playerManager.setMessageInterceptor(
   cast.framework.messages.MessageType.EDIT_TRACKS_INFO,
   request => {
     if (request?.textTrackStyle) {
       request.textTrackStyle = buildReceiverSubtitleStyle();
+      const presentation = currentPresentation;
       setTimeout(() => {
+        if (!presentation || currentPresentation !== presentation) return;
         applySubtitleStyle(false, false);
         scheduleSubtitleStyleRestore(
           playerManager.getTextTracksManager().getActiveIds());
@@ -4616,15 +4606,17 @@ playerManager.setMessageInterceptor(
     return request;
   });
 
-playerManager.setMediaPlaybackInfoHandler((loadRequest, playbackConfig) => {
+playerManager.setMediaPlaybackInfoHandler?.((loadRequest, playbackConfig) => {
   playbackHasError = false;
   playbackStopped = false;
   playbackEnded = false;
   hideError();
   hideEnd();
   showLoader();
-  const drm = sweetPlaybackData(
+  const customDrm = sweetPlaybackData(
     loadRequest.media?.customData || loadRequest.customData || {});
+  const drm = customDrm.licenseUrl!=null||customDrm.certificateUrl!=null||customDrm.licenseHeaders!=null
+    ? {...customDrm,...window.SweetReceiverDrm.config(customDrm,window.SweetReceiverDrmOrigins)} : customDrm;
 
   // A PlaybackConfig can be reused between loads. Clear the DRM-specific
   // values first so a clear channel cannot inherit a prior movie's license.
@@ -4651,68 +4643,15 @@ playerManager.setMediaPlaybackInfoHandler((loadRequest, playbackConfig) => {
     };
   }
 
-  if (drm.licenseHeaders) {
-    playbackConfig.licenseRequestHandler = requestInfo => {
-      Object.assign(requestInfo.headers, drm.licenseHeaders);
-    };
-  }
-
   return playbackConfig;
 });
 
-function sanitizeErrorValue(value, maxLength = 240) {
-  if (value === null || value === undefined) {
-    return '';
-  }
-  return String(value)
-    .replace(/https?:\/\/[^\s"']+/gi, '<url>')
-    .replace(/Bearer\s+[^\s"']+/gi, 'Bearer <redacted>')
-    .slice(0, maxLength);
-}
-
 function getErrorDetails(event) {
   const details = {};
-  for (const key of [
-    'name',
-    'message',
-    'reason',
-    'errorCode',
-    'detailedErrorCode',
-    'playerErrorCode',
-    'severity',
-    'triggeredByEventType',
-  ]) {
-    if (event && event[key] !== undefined) {
-      details[key] = sanitizeErrorValue(event[key]);
-    }
-  }
-  if (event?.error) {
-    for (const key of ['name', 'message', 'code', 'severity', 'category']) {
-      if (event.error[key] !== undefined) {
-        details[`error.${key}`] = sanitizeErrorValue(event.error[key]);
-      }
-    }
-    if (event.error.stack) {
-      details['error.stack'] = sanitizeErrorValue(event.error.stack, 2000);
-    }
-    if (event.error.data !== undefined) {
-      try {
-        details['error.data'] = sanitizeErrorValue(JSON.stringify(event.error.data));
-      } catch (_) {
-        details['error.data'] = sanitizeErrorValue(event.error.data);
-      }
-    }
-  }
-  if (globalThis.shaka?.Player?.version) {
-    details.shakaVersion = globalThis.shaka.Player.version;
-  }
-  try {
-    const serializedEvent = JSON.stringify(event);
-    if (serializedEvent && serializedEvent !== '{}') {
-      details.event = sanitizeErrorValue(serializedEvent);
-    }
-  } catch (_) {
-    // Error events may contain non-serializable platform objects.
+  // SDK Error/data/stack objects can include headers, request bodies and signed URLs.
+  for (const key of ['errorCode', 'detailedErrorCode', 'playerErrorCode', 'severity']) {
+    const n = event?.[key];
+    if (Number.isSafeInteger(n) && n >= 0 && n <= 65535) details[key] = n;
   }
   return details;
 }
@@ -4721,14 +4660,14 @@ function getErrorDetails(event) {
 // or credentials. This distinguishes receiver configuration failures from
 // server-side authorization or media failures.
 playerManager.addEventListener(cast.framework.events.EventType.ERROR, event => {
-  const code = event.detailedErrorCode
+  const code = receiverCore.safePlaybackCode(event.detailedErrorCode
     || event.errorCode
     || event.playerErrorCode
     || event.error?.code
     || event.reason
-    || 'unknown';
+    || 'unknown');
   const details = getErrorDetails(event);
-  console.error('[SWEET Receiver] Playback error', event);
+  console.error('[SWEET Receiver] Playback error', code);
   receiverQualitySwitch = null; // a sender retry must not replay old button presses
   playbackHasError = true;
   playbackEnded = false;
@@ -4756,6 +4695,18 @@ playerManager.addEventListener(cast.framework.events.EventType.ERROR, event => {
 
 if (cast.framework.events.EventType.SWEET_TRACKS_UPDATED) {
   playerManager.addEventListener(cast.framework.events.EventType.SWEET_TRACKS_UPDATED, () => sendTrackCatalog(true));
+}
+if (cast.framework.events.EventType.SWEET_QUALITY_APPLIED) {
+  playerManager.addEventListener(cast.framework.events.EventType.SWEET_QUALITY_APPLIED, event => {
+    const p = currentPresentation;
+    if (!p || !Number.isFinite(event.height) || event.height <= 0 ||
+        (event.contentKey && p.contentKey !== event.contentKey) ||
+        (event.loadId != null && p.loadId !== event.loadId)) return;
+    p.maxHeight = event.height;
+    p.locallyAppliedQuality = true;
+    updateControlLabels();
+    sendReceiverMessage({type:'quality-switched',contentKey:p.contentKey,loadId:p.loadId,maxHeight:event.height});
+  });
 }
 playerManager.addEventListener(cast.framework.events.EventType.PLAYER_LOAD_COMPLETE, event => {
   confirmLocalQualityLoad();
@@ -5093,22 +5044,23 @@ context.addCustomMessageListener(TRACKS_CHANNEL, event => {
       showOptions(message.section || 'audio');
     }
   } catch (error) {
-    console.warn('[SWEET Receiver] Invalid custom message', error);
+    console.warn('[SWEET Receiver] Invalid custom message');
   }
 });
 
-const options = new cast.framework.CastReceiverOptions();
-// Widevine CMAF HLS must use Shaka. MPL is legacy and stalls after buffering
-// encrypted fMP4 segments on this receiver. HLS segment format fields above
-// are intentionally limited to clear MPEG-TS streams: they apply to MPL only.
-options.useShakaForHls = true;
-options.customNamespaces = {
-  [TRACKS_CHANNEL]: cast.framework.system.MessageType.JSON,
-};
 detectCastDpadUi();
-context.start(options);
+if (context.transportKind === 'cast-v2') {
+  // Its message bus was registered above; engines are configured by onLoad.
+  context.start();
+} else {
+  const options = new cast.framework.CastReceiverOptions();
+  options.useShakaForHls = true;
+  options.customNamespaces = {[TRACKS_CHANNEL]: cast.framework.system.MessageType.JSON};
+  context.start(options);
+}
 
 resolveControlsUiProfile();
 installSubtitleUiPositioning();
 hideLoader();
 showIdle();
+window.sweetReceiverReady = true;

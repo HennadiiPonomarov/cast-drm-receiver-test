@@ -1,0 +1,18 @@
+{
+  "bomFormat":"CycloneDX","specVersion":"1.5","version":1,
+  "metadata":{"component":{"type":"application","name":"sweet-cast-receiver","version":"0.0.9"}},
+  "components":[
+    {"type":"library","name":"hls.js","version":"1.7.3","purl":"pkg:npm/hls.js@1.7.3",
+     "description":"SWEET site progressive build plus receiver-only Widevine transport hooks; not identical to npm dist.",
+     "licenses":[{"license":{"id":"Apache-2.0"}}],
+     "hashes":[{"alg":"SHA-256","content":"fad1b71990764ec76fa7552fcb28581713f646362d4d3ebceeb28deedfb5a7bd"}],
+     "properties":[{"name":"receiver:path","value":"experiments/hls-movie/hls.sweet-1.7.3.js"}]},
+    {"type":"library","name":"dashjs","version":"5.3.0","purl":"pkg:npm/dashjs@5.3.0",
+     "licenses":[{"license":{"id":"BSD-3-Clause"}}],
+     "hashes":[{"alg":"SHA-256","content":"1b422435792369cee692cbe12224be971165973eb959f862f4487bf4340d6806"}],
+     "properties":[{"name":"receiver:path","value":"experiments/dash/dash-5.3.0.min.js"}]},
+    {"type":"library","name":"Google Cast Receiver SDK","version":"2.0.0",
+     "description":"Dynamically loaded from the official Google endpoint; vendor-controlled, not bundled or byte-pinned.",
+     "externalReferences":[{"type":"distribution","url":"https://www.gstatic.com/cast/sdk/libs/receiver/2.0.0/cast_receiver.js"}]}
+  ]
+}

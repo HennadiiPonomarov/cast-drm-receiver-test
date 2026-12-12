@@ -1,5 +1,5 @@
-// Experimental HLS-only runtime. The Cast media bus owns transport/status;
-// hls.js alone owns the media source. Adapt the existing SWEET overlay to both.
+// Cast Web Receiver v2 owns its media bus/status and standard transport commands.
+// This adapter owns the HLS/DASH engine and exposes only the hooks it dispatches.
 (() => {
   const host = document.querySelector('#receiver-player');
   const root = host.attachShadow({mode:'open'});
@@ -17,10 +17,20 @@
   const listeners = new Map(), intercept = new Map(), buses = new Map();
   const emit = (type, event = {}) => (listeners.get(type) || []).forEach(fn => fn(event));
   const keys = words => Object.fromEntries(words.split(' ').map(key => [key, key]));
-  let engine = null, loading = false, current = null, style = {};
+  let engine = null, loading = false, rebuffering = false, current = null, style = {};
+  // Only the sender that loaded the media executes navigation on behalf of the TV.
+  // Other senders still share status and can send scoped playback controls.
+  let loadOwner = null;
+  const ownerActions = new Set(['recording-boundary-seek', 'quality-request', 'playback-ended', 'return-position']);
+  const ownerReplies = new Set(['recording-boundary-seek-result', 'quality-applied']);
+  const disconnected = sdk.CastReceiverManager.EventType?.SENDER_DISCONNECTED;
+  if (disconnected) transport.addEventListener?.(disconnected, event => {
+    if (loadOwner === event.senderId) loadOwner = null;
+  });
   let reportedDuration = 0;
   let lastBandwidthSample = null;
   let replacementTracks = null;
+  let clearHlsAuxiliary;
   let subtitlesOff = false;
   const unpack = value => value?.sweetPlayback || value || {};
   const playbackData = r => ({...unpack(r?.customData), ...unpack(r?.media?.customData)});
@@ -54,15 +64,24 @@
   }
   const badge = document.querySelector('#receiver-build');
   const trace = [];
-  // Keep the last failure even if Chrome was closed and the receiver restarts.
-  const diagKey = 'sweet-cast-diag-v1';
+  const build = Number(document.querySelector('meta[name="sweet-receiver-build"]')?.content) || 0;
+  const diagKey = 'sweet-cast-terminal-v2', ttl = 15 * 60 * 1000;
+  let diagOwner = null, attempt = 0, terminal = null, protocol = 'CAST';
+  try { localStorage.removeItem('sweet-cast-diag-v1'); } catch (_) {}
   const diag = [];
-  function note(label) {
+  function appendNote(label) {
     if (diag.length >= 64) diag.shift();
-    diag.push({t:Date.now(), label});
+    diag.push({t:Date.now(), label:label.slice(0,200)});
   }
-  function lastFailure() {
-    try { return JSON.parse(localStorage.getItem(diagKey) || '[]'); } catch (_) { return []; }
+  function note(label) { appendNote(label); }
+  function lastFailure(owner) {
+    try {
+      const snap = terminal || JSON.parse(sessionStorage.getItem(diagKey) || 'null');
+      if (snap && (Date.now() >= snap.until || snap.until - Date.now() > ttl)) {
+        terminal = null; sessionStorage.removeItem(diagKey); return [];
+      }
+      return owner && snap?.owner === owner && snap.build === build && Array.isArray(snap.rows) ? snap.rows.slice(-64) : [];
+    } catch (_) { return []; }
   }
   function record(label) {
     if (trace.length >= 96) trace.shift();
@@ -93,7 +112,7 @@
   }
   let qualityLimit = 'Auto', measuredSize = '', ladderInfo = '';
   function drawBadge() {
-    if (badge) badge.textContent = (engine?.dash ? 'dash.js 5.3.0' : 'hls.js 1.7.3') + ' · all streams test 43' +
+    if (badge) badge.textContent = (engine?.dash ? 'dash.js 5.3.0' : 'hls.js 1.7.3') + ' · build ' + build +
       (stage ? ' · ' + stage : '') + (measuredSize ? ' · ' + qualityLimit + ' → ' + measuredSize : '') +
       (ladderInfo ? ' · ' + ladderInfo : '');
   }
@@ -145,7 +164,12 @@
     },
     getTextTracksStyle: () => style, setTextTrackStyle: next => { style = next; },
   };
+  let drmLifetime = null;
   function clear() {
+    drmLifetime?.abort();
+    drmLifetime = null;
+    clearHlsAuxiliary?.();
+    clearHlsAuxiliary = null;
     finishAppendRecovery();
     lastPlayingPosition = 0;
     playedThisLoad = false;
@@ -153,7 +177,7 @@
     finishStartup();
     startupHint = '';
     const previous = engine;
-    engine = null; current = null; loading = false;
+    engine = null; current = null; loading = false; rebuffering = false; loadOwner = null;
     measuredSize = ''; qualityLimit = 'Auto'; ladderInfo = '';
     drawBadge();
     reportedDuration = 0;
@@ -161,6 +185,10 @@
   }
   function fail(code) {
     const pending = loading;
+    if (window.SweetReceiverCore) code = window.SweetReceiverCore.safePlaybackCode(code, window.Hls);
+    appendNote('TERMINAL:' + protocol + ':' + (stage || 'PLAYING') + ':' + code);
+    terminal = {build, owner:diagOwner, until:Date.now()+ttl, rows:diag.slice()};
+    try { if (diagOwner) sessionStorage.setItem(diagKey, JSON.stringify(terminal)); } catch (_) {}
     clear();
     mark('ERROR');
     try {
@@ -188,6 +216,12 @@
     } : null;
     clear();
     loading = true;
+    loadOwner = event.senderId || null;
+    diagOwner = loadOwner;
+    const serial = ++attempt;
+    diag.length = trace.length = 0; terminal = null; protocol = 'CAST';
+    try { sessionStorage.removeItem(diagKey); } catch (_) {}
+    const note = label => { if (attempt === serial && current && !terminal) appendNote(label); };
     mark('LOAD');
     let request;
     try { request = intercept.get('LOAD')(event.data); }
@@ -195,13 +229,21 @@
     if (!request?.media) return fail('CAST_MEDIA_MISSING');
     current = request;
     const data = playbackData(request);
+    if(data.licenseUrl!=null||data.certificateUrl!=null||data.licenseHeaders!=null){
+      if(!window.SweetReceiverDrm)return fail('DRM_POLICY_UNAVAILABLE');
+      try { Object.assign(data,window.SweetReceiverDrm.config(data,window.SweetReceiverDrmOrigins)); }
+      catch(e){ return fail(e.code==='DRM_LICENSE_HEADERS_UNSUPPORTED'?e.code:'DRM_ENDPOINT_INVALID'); }
+    }
     qualityLimit = data.maxHeight > 0 ? data.maxHeight + 'p' : 'Auto';
     const recording = data.isRecording === true || data.contentKind === 'recording';
     const live = !recording && (data.isLive === true || data.contentKind === 'live' || request.media.streamType === 'LIVE');
     record(recording ? 'RECORDING' : live ? 'LIVE' : 'VOD');
-    const url = request.media.contentUrl || request.media.contentId;
+    const rawUrl = request.media.contentUrl || request.media.contentId;
+    const url = window.SweetReceiverCore ? window.SweetReceiverCore.resourceUrl(rawUrl) : rawUrl;
+    if (!url) return fail('MEDIA_URL_INVALID');
     if (data.manifestType === 'DASH' || /dash\+xml/i.test(request.media.contentType || '') ||
         /\.mpd(?:[?#]|$)/i.test(url) || data.scheme === 'HTTP_DASH') {
+      protocol = 'DASH';
       if (!window.createSweetDash) return fail('DASH_LIBRARY_UNAVAILABLE');
       if (!data.licenseUrl && (data.protectionSystem === 'WIDEVINE' || data.drm?.type === 'DRM_WIDEVINE'))
         return fail('WIDEVINE_LICENSE_MISSING');
@@ -209,12 +251,34 @@
       subtitlesOff = data.selectedSubtitleId === -1;
       const dash = window.createSweetDash({video,url,data,live,autoplay:request.autoplay!==false,start:request.currentTime,
         onError:code=>{if(engine===dash) fail(code);},
+        onWarning:code=>{if(engine===dash) note(code);},
+        onQualityFallback:height=>{
+          if(engine!==dash) return;
+          qualityLimit=height+'p'; drawBadge();
+          emit('SWEET_QUALITY_APPLIED',{height,contentKey:data.contentKey,loadId:data.loadId});
+        },
         onTracks:()=>{if(engine===dash) emit('SWEET_TRACKS_UPDATED');}});
       engine=dash;
       startupTimer=setTimeout(()=>{if(engine===dash) fail('DASH_START_TIMEOUT');},45000);
       dash.start();
       return;
     }
+    protocol = 'HLS';
+    const traceLoad = label => { if (serial === attempt && current === request) record(label); };
+    const launch = () => startHls(request, data, url, recording, live, warmEstimate, note, traceLoad);
+    if (!window.Hls && window.sweetLoadHls) {
+      window.sweetLoadHls().then(() => {
+        if (serial === attempt && current === request) launch();
+      }, () => { if (serial === attempt && current === request) fail('HLS_LIBRARY_UNAVAILABLE'); });
+    } else launch();
+  };
+  function playableLevel(level) {
+    const mse = window.MediaSource || window.ManagedMediaSource;
+    if (!level.videoCodec || !mse?.isTypeSupported) return true;
+    try { return mse.isTypeSupported('video/mp4; codecs="' + level.videoCodec + '"'); }
+    catch (_) { return true; } // A missing platform probe is not a codec rejection.
+  }
+  function startHls(request, data, url, recording, live, warmEstimate, note, record) {
     let supportError;
     try {
       const library = window.Hls;
@@ -233,7 +297,24 @@
       let requestNumber = 0;
       note('LOAD');
       let sawLicense = false, firstDrmError, firstException;
+      const drmSignal=data.licenseUrl?(drmLifetime=new AbortController()).signal:null;
       const drm = data.licenseUrl ? {
+        sweetRequestLicense(url,challenge,context,key){
+          if(url!==data.licenseUrl)throw Error('DRM_ENDPOINT_INVALID');
+          return window.SweetReceiverDrm.license(url,challenge,{signal:drmSignal,report:(phase,op)=>{
+            if(drmSignal.aborted)return;
+            if(phase==='start'){
+              observedRequests.delete(op);
+              drm.licenseXhrSetup(op,url,{...context,decryptdata:key});
+            }else{
+              note('DRM_HTTP:'+requestIds.get(op)+':'+op.status);
+            }
+          }});
+        },
+        sweetFetchCertificate(url){
+          if(url!==data.certificateUrl)return Promise.reject(Error('DRM_ENDPOINT_INVALID'));
+          return window.SweetReceiverDrm.certificate(url,{signal:drmSignal});
+        },
         licenseXhrSetup(xhr, _url, context) {
           sawLicense = true;
           const session = context?.mediaKeysSession;
@@ -252,6 +333,7 @@
           if (!observedRequests.has(xhr)) {
             observedRequests.add(xhr);
             const n = ++requestNumber;
+            requestIds.set(xhr,n);
             note('DRM_XHR:'+n);
             xhr.addEventListener?.('loadend', () => note('DRM_HTTP:'+n+':'+Number(xhr.status || 0)));
           }
@@ -263,26 +345,50 @@
           ...(data.certificateUrl ? {serverCertificateUrl: data.certificateUrl} : {}),
         }},
       } : {};
+      const requestIds=new WeakMap();
       const Loader = Hls.DefaultConfig?.loader;
       const repairedPlaylists = new Map();
-      let imagesUrl, images, fetching = false, retryAfter = 0;
+      const auxiliary = new Set();
+      let initProbes;
+      const beginAuxiliary = ms => {
+        const ctrl = new AbortController();
+        const timer = setTimeout(()=>ctrl.abort(),ms);
+        const job={signal:ctrl.signal, cancel(){ctrl.abort(); job.close();},
+          close(){clearTimeout(timer); auxiliary.delete(job);}};
+        auxiliary.add(job); return job;
+      };
+      clearHlsAuxiliary = () => {
+        for(const job of auxiliary) job.cancel();
+        initProbes?.clear();
+      };
+      const resolveInit = (key, read) => {
+        initProbes ||= movieInitProbeCache();
+        return initProbes.resolve(key,read);
+      };
+      let imagesUrl, images, imageAt, indexedFragments, fragmentAt, fetching = false, retryAfter = 0;
       if (recording) window.recordingPreviewAt = position => {
         if (!imagesUrl || engine !== hls) return null;
-        const fragments = hls.levels?.[hls.currentLevel]?.details?.fragments || [];
-        const f = fragments.find(f => position >= f.start && position < f.start + f.duration);
+        const fragments = hls.levels?.[hls.currentLevel]?.details?.fragments;
+        if (fragments !== indexedFragments) {
+          indexedFragments=fragments;
+          fragmentAt=fragments && movieIntervalLookup(fragments,f=>f.start,f=>f.duration);
+        }
+        const f = fragmentAt?.(position);
         const date = Number.isFinite(f?.programDateTime)
           ? f.programDateTime + (position - f.start) * 1000
           : data.programmeStart > 0 ? (Number(data.programmeStart) + position) * 1000 : NaN;
-        const frame = images?.frames.find(frame => Number.isFinite(frame.date) && Number.isFinite(date)
-          ? date >= frame.date && date < frame.date + frame.duration * 1000
-          : position >= frame.start && position < frame.start + frame.duration);
+        const frame = imageAt?.(position,date);
         if (!frame && (!images || images.growing) && !fetching && Date.now() >= retryAfter) {
           fetching = true;
-          fetch(imagesUrl, {credentials:'omit', cache:'no-cache'}).then(async response => {
-            if (!response.ok) return;
-            const next = SweetReceiverCore.imagePlaylist(await response.text(), response.url || imagesUrl);
-            if (engine === hls && next) images = next;
+          const job=beginAuxiliary(5000), playlistUrl=imagesUrl;
+          fetch(playlistUrl, {credentials:'omit', cache:'no-cache',signal:job.signal}).then(async response => {
+            if (!response.ok || job.signal.aborted || engine!==hls) return;
+            const body=await SweetReceiverCore.readPreviewPlaylist(response,job.signal);
+            if (job.signal.aborted || engine!==hls || playlistUrl!==imagesUrl) return;
+            const next = SweetReceiverCore.imagePlaylist(body, response.url || playlistUrl);
+            if (next) { images=next; imageAt=movieImageLookup(next.frames); }
           }).catch(() => {}).finally(() => {
+            job.close();
             fetching = false; retryAfter = Date.now() + 2000;
             if (engine === hls && Number.isFinite(previewSeekPosition)) showSeekPreview(previewSeekPosition, false, null, true);
           });
@@ -298,7 +404,10 @@
       };
       const probe = Loader ? {pLoader: class extends Loader {
         load(ctx, config, callbacks) {
+          if(ctx.type==='manifest' && config.loadPolicy?.errorRetry)
+            config=movieInitialManifestPolicy(this,config);
           super.load(ctx, config, {...callbacks, onSuccess: async (...args) => {
+            if (engine!==hls || this.stats?.aborted) return;
             try {
               const kind = ['manifest','level','audioTrack','subtitleTrack'].includes(ctx.type) ? ctx.type : 'playlist';
               if (typeof args[0]?.data === 'string') {
@@ -317,16 +426,18 @@
                   if (cached && cached.source === source) {
                     args[0].data = cached.result;
                   } else {
-                    const guard = new AbortController();
-                    const timeout = setTimeout(() => guard.abort(), 5000);
+                    const job = beginAuxiliary(5000);
                     try {
-                      const result = await movieRepairPlaylist(source, base, step => record(kind + ':' + step), guard.signal);
+                      const result = await movieRepairPlaylist(source, base, step => {
+                        if(engine===hls) record(kind + ':' + step);
+                      }, job.signal, resolveInit);
+                      if (engine!==hls || this.stats?.aborted) return;
                       args[0].data = result;
                       if (result !== source && source.length + result.length <= 512 * 1024) {
                         if (repairedPlaylists.size >= 8) repairedPlaylists.delete(repairedPlaylists.keys().next().value);
                         repairedPlaylists.set(base, {source, result});
                       }
-                    } finally { clearTimeout(timeout); }
+                    } finally { job.close(); }
                   }
                 }
               }
@@ -371,6 +482,8 @@
         ...(replacementTracks?.subtitle && {subtitlePreference:replacementTracks.subtitle}),
       });
       engine = hls;
+      if(recording && Hls.Events.LEVEL_PTS_UPDATED)
+        hls.on(Hls.Events.LEVEL_PTS_UPDATED,()=>{ indexedFragments=null; fragmentAt=null; });
       let startupAssistArmed = request.autoplay !== false;
       hls.on(Hls.Events.BUFFER_APPENDED, () => {
         if (!startupAssistArmed || engine !== hls || playedThisLoad || appendRecovery || video.seeking || video.ended) return;
@@ -429,9 +542,6 @@
           const cause = ['QuotaExceededError','InvalidStateError','NotSupportedError','OperationError'].includes(e.error?.name) ? e.error.name : 'other';
           note(['HLS', detail, e.fatal ? 'fatal' : 'warning', ['video','audio','main','audiovideo'].includes(track) ? track : 'unknown',
             Math.floor(video.currentTime || 0), cause, Number(video.error?.code || 0)].join(':'));
-          if (e.fatal) {
-            try { localStorage.setItem(diagKey, JSON.stringify(diag)); } catch (_) {}
-          }
         }
         if (!e.fatal) {
           if (!firstDrmError && e.type === 'keySystemError') firstDrmError = e.details;
@@ -463,7 +573,9 @@
             : !entry ? 'UNMATCHED_SESSION' : entry.xhr.status ? 'HTTP_' + entry.xhr.status : 'NO_HTTP_STATUS';
           let usable = false;
           entry?.session?.keyStatuses?.forEach?.(status => { if (status === 'usable') usable = true; });
-          code += ' / ' + [reason, stage, usable && 'USABLE', firstDrmError].filter(Boolean).join(' / ');
+          const policyReason=['DRM_LICENSE_TIMEOUT','DRM_LICENSE_NETWORK','DRM_CANCELLED'].includes(e.sweetLicenseReason)
+            ? e.sweetLicenseReason : '';
+          code += ' / ' + [reason, stage, policyReason, usable && 'USABLE', firstDrmError].filter(Boolean).join(' / ');
         }
         // A running VOD can recover a broken SourceBuffer without a new Cast LOAD.
         // Never retry authorization/key failures or loop on a bad fragment.
@@ -504,13 +616,15 @@
         mark('MEDIA');
         if (data.maxHeight > 0) {
           const variants = hls.levels.map((level, index) => ({height:level.height, index}))
-            .filter(v => Number.isFinite(v.height) && v.height > 0)
+            .filter(v => Number.isFinite(v.height) && v.height > 0 && playableLevel(hls.levels[v.index]))
             .sort((a, b) => b.height - a.height);
           const choice = variants.find(v => v.height <= data.maxHeight) || variants[variants.length - 1];
           if (choice) {
             hls.startLevel = choice.index;
             hls.loadLevel = choice.index; // Manual rendition, not an ABR index ceiling.
             if (choice.height !== Number(data.maxHeight)) qualityLimit += ' (' + choice.height + 'p)';
+          } else if (hls.levels.length && hls.levels.every(level => !playableLevel(level))) {
+            return fail('NO_SUPPORTED_VIDEO_RENDITION');
           } else qualityLimit += ' (Auto)';
         }
         video.autoplay = request.autoplay !== false;
@@ -522,7 +636,7 @@
       });
       hls.attachMedia(video);
     } catch (_) { fail('HLS_LOAD_FAILED'); }
-  };
+  }
   // The Cast SDK acknowledges the pending LOAD on loadedmetadata.
   function reportDuration() {
     const seconds = video.duration;
@@ -559,6 +673,7 @@
   video.addEventListener('playing', () => {
     if (!engine || loading || video.paused || video.ended || video.readyState < 2) return;
     playedThisLoad = true;
+    rebuffering = false;
     finishStartup();
     mark('');
     emit('PLAYING');
@@ -579,6 +694,7 @@
   });
   video.addEventListener('pause', () => {
     if (engine && !loading && video.paused && !video.ended) {
+      rebuffering = false;
       if (video.currentTime > 0 && !appendRecovery) { lastPlayingPosition = 0; playedThisLoad = false; }
       emit('PAUSE');
     }
@@ -586,8 +702,16 @@
   video.addEventListener('seeked', () => {
     if (engine && video.readyState >= 2 && !appendRecovery) lastPlayingPosition = video.currentTime || 0;
   });
-  video.addEventListener('waiting', () => { if (engine) emit('BUFFERING',{isBuffering:true}); });
-  video.addEventListener('canplay', () => { if (engine) emit('BUFFERING',{isBuffering:false}); });
+  video.addEventListener('waiting', () => {
+    if (!engine || loading || video.paused || video.ended || video.readyState >= 3) return;
+    rebuffering = true;
+    emit('BUFFERING', {isBuffering:true});
+  });
+  video.addEventListener('canplay', () => {
+    if (!engine || loading || video.readyState < 3) return;
+    rebuffering = false;
+    emit('BUFFERING', {isBuffering:false});
+  });
   video.addEventListener('ended', () => {
     // The element is reused: a queued event for A must not finish a loading B.
     // Read the final state before Cast v2's non-capturing listener can clear
@@ -605,12 +729,39 @@
       emit('REQUEST_SEEK', {requestData:event.data});
   };
   media.onStop = event => { clear(); defaultStop(event); emit('REQUEST_STOP',{confirmedTransportStop:true}); };
+  // Cast v2 validates session/params before these hooks. Preserve its native
+  // PLAY/PAUSE/SEEK, track-ID validation and its one reply with the requestId.
+  const supportedInterceptors = new Set(['LOAD']);
+  for (const [type, method] of [['SET_PLAYBACK_RATE','onSetPlaybackRate'], ['EDIT_TRACKS_INFO','onEditTracksInfo']]) {
+    const native = media[method];
+    if (typeof native !== 'function') continue;
+    supportedInterceptors.add(type);
+    media[method] = event => {
+      const hook = intercept.get(type);
+      if (hook) {
+        const request = event.data;
+        const statusStyle = request.textTrackStyle;
+        if (type === 'SET_PLAYBACK_RATE' && request.playbackRate == null && Number.isFinite(request.relativePlaybackRate))
+          request.playbackRate = (video.playbackRate || 1) * request.relativePlaybackRate;
+        hook(request);
+        // v2 caches the incoming style object in MediaInformation *before*
+        // invoking onEditTracksInfo. Keep its outgoing status in sync too.
+        if (type === 'EDIT_TRACKS_INFO' && statusStyle && request.textTrackStyle &&
+            request.textTrackStyle !== statusStyle) {
+          for (const key of Object.keys(statusStyle)) delete statusStyle[key];
+          Object.assign(statusStyle, request.textTrackStyle);
+          request.textTrackStyle = statusStyle;
+        }
+      }
+      return native.call(media, event);
+    };
+  }
   const manager = {
     trySwitchQuality(height, presentation) {
       const hls = engine, data = playbackData(current);
       if (!hls || loading || data.contentKey !== presentation.contentKey ||
           data.loadId !== presentation.loadId) return false;
-      if (hls.dash) return hls.quality(height);
+      if (hls.dash) return hls.quality(height, presentation.qualityOptions);
       if (!hls.levels?.length) return false;
       const levels = hls.levels;
       // Some TV decoders stall on an in-place HD/UHD transition. Use the
@@ -619,7 +770,7 @@
       if ((presentation.isLive || presentation.isRecording) &&
           [height, presentation.maxHeight, video.videoHeight, levels[hls.currentLevel]?.height]
             .some(value => value >= 2160)) return false;
-      const index = levels.findIndex(level => level.height === height);
+      const index = levels.findIndex(level => level.height === height && playableLevel(level));
       // Auto must not stay trapped in a manifest limited by a previous LOAD.
       if (height === -1 ? !presentation.qualityOptions.every(option =>
         option.maxHeight <= 0 || levels.some(level => level.height === option.maxHeight)) : index < 0) return false;
@@ -632,38 +783,63 @@
       } catch (_) { return false; }
     },
     isLoadingTracks: () => loading,
-    // Playback is configured in media.onLoad; never call the CAF/Shaka hook.
-    setMediaPlaybackInfoHandler() {},
-    setMessageInterceptor: (type, fn) => intercept.set(type, fn),
+    setMessageInterceptor(type, fn) {
+      if (!supportedInterceptors.has(type)) throw new TypeError('Unsupported Cast v2 interceptor: ' + type);
+      intercept.set(type, fn);
+    },
     addEventListener(type, fn) { if (!listeners.has(type)) listeners.set(type, []); listeners.get(type).push(fn); },
     getAudioTracksManager: () => audio, getTextTracksManager: () => text,
     getDurationSec: () => video.duration, getCurrentTimeSec: () => video.currentTime,
-    getPlayerState: () => !current ? 'IDLE' : loading ? 'BUFFERING' : video.paused ? 'PAUSED' : 'PLAYING',
+    getPlayerState: () => !current ? 'IDLE' : loading ? 'BUFFERING' : video.paused ? 'PAUSED' : rebuffering ? 'BUFFERING' : 'PLAYING',
     play: () => video.play(), pause: () => video.pause(), seek: t => { video.currentTime = t; },
     stop: () => { clear(); media.resetMediaElement('CANCELLED'); emit('REQUEST_STOP'); },
   };
   const context = {
+    transportKind: 'cast-v2',
     getPlayerManager: () => manager,
     addCustomMessageListener(ns, fn) {
       const bus = transport.getCastMessageBus(ns, sdk.CastMessageBus.MessageType.JSON);
       buses.set(ns, bus); bus.onMessage = event => {
         if (event.data?.type === 'receiver-diag-read') {
-          bus.send(event.senderId, {type:'receiver-diag', recent:diag.slice(), failure:lastFailure()});
+          const failure = lastFailure(event.senderId);
+          const allowed = event.senderId && event.senderId === diagOwner && (current || failure.length);
+          bus.send(event.senderId, {type:'receiver-diag', recent:allowed ? diag.slice() : [], failure});
         } else if (event.data?.type === 'movie-test-trace-read') {
-          bus.send(event.senderId, {type:'movie-test-trace', build:43, trace:trace.slice()});
-        } else fn(event);
+          const allowed = !attempt || event.senderId && event.senderId === diagOwner && (current || lastFailure(event.senderId).length);
+          bus.send(event.senderId, {type:'movie-test-trace', build, trace:allowed ? trace.slice() : []});
+        } else {
+          // Request-tracks is read-only. A joined sender can take over only
+          // after the owner left, and only by identifying this exact LOAD.
+          let msg = event.data;
+          if (typeof msg === 'string') { try { msg = JSON.parse(msg); } catch (_) { return; } }
+          const active = current && playbackData(current);
+          if ((msg?.type === 'request-tracks' || msg?.type === 'quality-catalog') &&
+              !loadOwner && event.senderId && active?.contentKey &&
+              msg.contentKey === active.contentKey && Number.isFinite(msg.loadId) && msg.loadId === active.loadId)
+            loadOwner = event.senderId;
+          if (ownerReplies.has(msg?.type) && (!loadOwner || loadOwner !== event.senderId)) return;
+          if (msg?.type !== 'request-tracks' && !Number.isFinite(msg?.loadId) &&
+              (Number.isFinite(active?.loadId) || !loadOwner || loadOwner !== event.senderId)) return;
+          fn(event);
+        }
       };
     },
-    sendCustomMessage(ns, id, msg) { if (id) buses.get(ns)?.send(id,msg); else buses.get(ns)?.broadcast(msg); },
+    sendCustomMessage(ns, id, msg) {
+      const bus = buses.get(ns);
+      if (ownerActions.has(msg?.type)) {
+        if (loadOwner) bus?.send(loadOwner, msg);
+      } else if (id) bus?.send(id, msg);
+      else bus?.broadcast(msg);
+    },
     start: () => { mark('WAIT_LOAD'); transport.start(); }, stop: () => transport.stop(),
   };
   window.cast.framework = {
     CastReceiverContext:{getInstance:() => context}, CastReceiverOptions:class {},
     system:{MessageType:{JSON:'JSON'}}, events:{
-      EventType:keys('ERROR PLAYER_LOAD_COMPLETE REQUEST_STOP BUFFERING MEDIA_FINISHED MEDIA_STATUS PAUSE PLAYING TIME_UPDATE REQUEST_SEEK SWEET_TRACKS_UPDATED'),
+      EventType:keys('ERROR PLAYER_LOAD_COMPLETE REQUEST_STOP BUFFERING MEDIA_FINISHED MEDIA_STATUS PAUSE PLAYING TIME_UPDATE REQUEST_SEEK SWEET_TRACKS_UPDATED SWEET_QUALITY_APPLIED'),
       EndedReason:{END_OF_STREAM:'END_OF_STREAM'},
     }, messages:{
-      MessageType:keys('LOAD EDIT_TRACKS_INFO SET_PLAYBACK_RATE'), PlayerState:keys('IDLE BUFFERING PLAYING PAUSED'),
+      MessageType:Object.fromEntries([...supportedInterceptors].map(key => [key, key])), PlayerState:keys('IDLE BUFFERING PLAYING PAUSED'),
       StreamType:keys('LIVE BUFFERED'), HlsSegmentFormat:keys('TS FMP4'), HlsVideoSegmentFormat:keys('MPEG2_TS FMP4'),
       TextTrackWindowType:keys('ROUNDED_CORNERS'), TextTrackEdgeType:keys('NONE OUTLINE DROP_SHADOW RAISED DEPRESSED'),
       TextTrackStyle:class {},
