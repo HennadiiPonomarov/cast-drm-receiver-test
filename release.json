@@ -1,7 +1,7 @@
 {
-  "version": "0.0.10",
-  "build": 45,
-  "revision": "23ea11689e7e3adb7eb938c7848009f721f6cd07cd95793cf04ca5cb24c0208b",
+  "version": "0.0.11",
+  "build": 46,
+  "revision": "596989b99a4b43bf4f21fb2672afc5a759a1be6b509bbd746a504c5e047fa6b1",
   "sha256": {
     ".nojekyll": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b",
     "assets/fonts/inter-cyrillic.woff2": "71d5ee93cc1e9f1d520a3a8b66456de18c7879d8df09d57fcd2eaff75fef0075",
@@ -44,14 +44,14 @@
     "experiments/dash/dash.all.min.js.LICENSE.txt": "6afa2aeb2f859ec67333971d05de07ff333c5761baaf8d9766e18d402467f0fc",
     "experiments/hls-movie/hls.LICENSE": "ca8773cf798c7ed997d4dd7c8e23c348699f8d5b7462636694cc14de6cda12db",
     "experiments/hls-movie/hls.sweet-1.7.3.js": "fad1b71990764ec76fa7552fcb28581713f646362d4d3ebceeb28deedfb5a7bd",
-    "experiments/hls-movie/index.html": "aa2ebb4b3f05f24213a3bde6c9e6c29971202f1c3d2ad4b11da987b39e65114f",
-    "experiments/hls-movie/runtime.js": "f3219d13198465a95bc6e67af52e04690ee6b8d23bc385462d03480fa201523f",
-    "experiments/hls-movie/trace.js": "51397865093e0bf3fa88494def53f289806942a05d288482fa8d58fac72173bc",
-    "index.html": "17e77c724c97c03a2d9ce6709b0ef3a34889cb70c3cc43da1de8e39125cf936c",
+    "experiments/hls-movie/index.html": "f52a9ba178dab70d4f532e3e49af60d7ec5314d83479a63a8e35fc74993221c0",
+    "experiments/hls-movie/runtime.js": "7f8ee2e409576bcdb0664e76213e6a14a4f3ff6dbe515f4d458376e9105232f9",
+    "experiments/hls-movie/trace.js": "e160fdd63f15935c1920af59b7c96455f7006e7815909f91d37cfe7457296248",
+    "index.html": "02063979a3d9d99d6a61eda85ce2e889b2bbecd9c8f432a24644125c860b2af3",
     "receiver-bootstrap.js": "2d5ffb670699a487fb6aef2c8cdd71200af8ca3c6ba6fd36e1bd2fa53a109043",
     "receiver-core.js": "54fd26f414f6301b31d1fdc71868d5eb3558d759f6e59041c487fea0282a69c2",
     "receiver-drm.js": "1454eb3296f8a03f02f7cf772465d0530d6faa1d90fb1df33857e62453c7002a",
-    "receiver-sbom.json": "462eba4accefbd15ff4a428be592a9c18aa97eed0bf1e8e4537c22f98624627e",
-    "receiver.js": "ee33fa954f1d8d87d9eb8d05f83f7b81a4632079cd54586e16f8e75957b37523"
+    "receiver-sbom.json": "aefdb61fa067dce05c8ccca3f663ed714e0de0a32d8519799ef2d00991c66794",
+    "receiver.js": "1cfb8dd715657da2e958c990ccacb2a3f83b6865fd570feb6c180f739a02fdbf"
   }
 }

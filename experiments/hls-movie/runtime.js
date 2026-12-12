@@ -137,7 +137,8 @@
   function recoverySeek(position) {
     if (!appendRecovery || !Number.isFinite(position)) return;
     appendRecovery.position = position;
-    appendRecovery.resetPosition = false;
+    if (appendRecovery.reattaching && !appendRecovery.live && engine?.config)
+      engine.config.startPosition = position;
   }
   function finishAppendRecovery() {
     if (appendRecovery) clearTimeout(appendRecovery.timer);
@@ -236,7 +237,14 @@
     measuredSize = ''; qualityLimit = 'Auto'; ladderInfo = '';
     drawBadge();
     reportedDuration = 0;
-    previous?.destroy();
+    try { previous?.destroy(); }
+    catch (_) {
+      // Some TV MSE implementations throw on a second detach. Old callbacks
+      // are already fenced out; keep the incoming LOAD / STOP reply alive.
+      try { previous?.stopLoad?.(); } catch (_) {}
+      try { previous?.detachMedia?.(); } catch (_) {}
+      try { video.removeAttribute('src'); video.load(); } catch (_) {}
+    }
   }
   function fail(code) {
     const pending = loading;
@@ -426,11 +434,19 @@
       };
       let imagesUrl, images, imageAt, indexedFragments, fragmentAt, fetching = false, retryAfter = 0;
       if (recording) window.recordingPreviewAt = position => {
-        if (!imagesUrl || engine !== hls) return null;
+        if (!imagesUrl || engine !== hls || !Number.isFinite(position) || position < 0) return null;
         const fragments = hls.levels?.[hls.currentLevel]?.details?.fragments;
         if (fragments !== indexedFragments) {
           indexedFragments=fragments;
           fragmentAt=fragments && movieIntervalLookup(fragments,f=>f.start,f=>f.duration);
+        }
+        // The remote can land exactly on the inclusive seek limit. Both
+        // fragment and image intervals exclude their end. Sample just inside
+        // the media edge, never at the end of a lagging image playlist.
+        if (imageAt && position > 0) {
+          const ranges = video.seekable;
+          if (position === video.duration || (ranges?.length && position === ranges.end(ranges.length - 1)))
+            position = Math.max(0, position - 0.001);
         }
         const f = fragmentAt?.(position);
         const date = Number.isFinite(f?.programDateTime)
@@ -441,14 +457,19 @@
           fetching = true;
           const job=beginAuxiliary(5000), playlistUrl=imagesUrl;
           fetch(playlistUrl, {credentials:'omit', cache:'no-cache',signal:job.signal}).then(async response => {
-            if (!response.ok || job.signal.aborted || engine!==hls) return;
+            if (!response.ok || job.signal.aborted || engine!==hls) {
+              if (response.status === 429 || response.status === 503)
+                retryAfter = Date.now() + movieRetryAfterMs(response.headers?.get?.('Retry-After'));
+              await response.body?.cancel?.();
+              return;
+            }
             const body=await SweetReceiverCore.readPreviewPlaylist(response,job.signal);
             if (job.signal.aborted || engine!==hls || playlistUrl!==imagesUrl) return;
             const next = SweetReceiverCore.imagePlaylist(body, response.url || playlistUrl);
             if (next) { images=next; imageAt=movieImageLookup(next.frames); }
           }).catch(() => {}).finally(() => {
             job.close();
-            fetching = false; retryAfter = Date.now() + 2000;
+            fetching = false; retryAfter = Math.max(retryAfter, Date.now() + 2000);
             if (engine === hls && Number.isFinite(previewSeekPosition)) showSeekPreview(previewSeekPosition, false, null, true);
           });
         }
@@ -462,11 +483,17 @@
         drawBadge();
       };
       const probe = Loader ? {pLoader: class extends Loader {
+        // XHR is already DONE during async playlist preparation. abort() no
+        // longer marks its stats, and destroy() discards the stats entirely.
+        // Drop this consumer only: another loader may share the same probe.
+        abort() { this.cancelled = true; super.abort(); }
+        destroy() { this.cancelled = true; super.destroy(); }
         load(ctx, config, callbacks) {
+          const active = () => engine === hls && !this.cancelled && !this.stats?.aborted;
           if(ctx.type==='manifest' && config.loadPolicy?.errorRetry)
             config=movieInitialManifestPolicy(this,config);
           super.load(ctx, config, {...callbacks, onSuccess: async (...args) => {
-            if (engine!==hls || this.stats?.aborted) return;
+            if (!active()) return;
             try {
               const kind = ['manifest','level','audioTrack','subtitleTrack'].includes(ctx.type) ? ctx.type : 'playlist';
               if (typeof args[0]?.data === 'string') {
@@ -488,9 +515,9 @@
                     const job = beginAuxiliary(5000);
                     try {
                       const result = await movieRepairPlaylist(source, base, step => {
-                        if(engine===hls) record(kind + ':' + step);
+                        if(active()) record(kind + ':' + step);
                       }, job.signal, resolveInit);
-                      if (engine!==hls || this.stats?.aborted) return;
+                      if (!active()) return;
                       args[0].data = result;
                       if (result !== source && source.length + result.length <= 512 * 1024) {
                         if (repairedPlaylists.size >= 8) repairedPlaylists.delete(repairedPlaylists.keys().next().value);
@@ -500,8 +527,8 @@
                   }
                 }
               }
-            } catch (_) { record('PLAYLIST_PROBE_FAILED'); }
-            if (engine === hls && !this.stats?.aborted) callbacks.onSuccess(...args);
+            } catch (_) { if (active()) record('PLAYLIST_PROBE_FAILED'); }
+            if (active()) callbacks.onSuccess(...args);
           }});
         }
       }} : {};
@@ -639,17 +666,32 @@
         const resetPosition = video.currentTime === 0 && lastPlayingPosition > 0 && cause === 'InvalidStateError';
         const recoverLive = live && playedThisLoad && cause === 'InvalidStateError' &&
           typeof hls.detachMedia === 'function' && typeof hls.attachMedia === 'function';
-        if (code === 'bufferAppendError' && !attemptedAppendRecovery && !recording &&
-            !loading && !video.ended && (recoverLive || (!live && (resetPosition || (!video.paused && !video.seeking && video.currentTime > 0)))) &&
-            (recoverLive || typeof hls.recoverMediaError === 'function')) {
+        // A paused decoder can still be appending. Only reopen an established
+        // VOD session, never a growing archive with a sliding clock.
+        const validPosition = Number.isFinite(video.currentTime) && video.currentTime > 0 && !video.seeking;
+        const completedArchive = recording && cause === 'InvalidStateError' && validPosition &&
+          Number.isFinite(video.duration) && video.currentTime < video.duration &&
+          hls.levels?.[hls.currentLevel]?.details?.live === false;
+        const pausedVod = !wantsPlayback && !waitingForFirstFrame && cause === 'InvalidStateError';
+        const recoverVod = !live && (!recording || completedArchive) && typeof hls.recoverMediaError === 'function' &&
+          (resetPosition || (validPosition && (!video.paused || pausedVod)));
+        if (code === 'bufferAppendError' && !attemptedAppendRecovery &&
+            !loading && !video.ended && (recoverLive || recoverVod)) {
           attemptedAppendRecovery = true;
           note(recoverLive ? 'HLS:appendRecovery:live' : 'HLS:appendRecovery:start');
           appendRecovery = {live:recoverLive, position:recoverLive ? null : resetPosition ? lastPlayingPosition : video.currentTime,
-            resetPosition:!live && resetPosition, timer:null};
+            resetPosition:!live && resetPosition, reattaching:true, timer:null};
           watchRecovery();
           try {
+            if (wantsPlayback) emit('BUFFERING', {isBuffering:true});
             if (recoverLive) { hls.detachMedia(); hls.attachMedia(video); }
-            else hls.recoverMediaError();
+            else {
+              // After a fatal error hls.js can auto-start on MEDIA_ATTACHED
+              // using the original LOAD bookmark. Use the actual clock instead.
+              hls.config.startPosition = appendRecovery.position;
+              hls.config.startOnSegmentBoundary = false;
+              hls.recoverMediaError();
+            }
             return;
           } catch (_) { /* normal fatal path */ }
         }
@@ -710,8 +752,11 @@
   }
   video.addEventListener('durationchange', () => { if (!loading) reportDuration(); });
   video.addEventListener('loadedmetadata', () => {
-    if (engine && appendRecovery?.resetPosition && video.currentTime === 0)
-      video.currentTime = appendRecovery.position;
+    if (engine && appendRecovery?.reattaching && video.readyState >= 1) {
+      appendRecovery.reattaching = false;
+      if (!appendRecovery.live && Math.abs(video.currentTime - appendRecovery.position) > 0.05)
+        video.currentTime = appendRecovery.position;
+    }
     if (!engine || !loading || video.readyState < 1) return;
     loading = false;
     measureVideo();
@@ -753,7 +798,8 @@
       lastPlayingPosition = video.currentTime;
     if (appendRecovery?.live && appendRecovery.position === null && !video.paused && video.readyState >= 2 && video.currentTime > 0)
       appendRecovery.position = video.currentTime;
-    if (appendRecovery && appendRecovery.position !== null && video.currentTime > appendRecovery.position + 0.25) {
+    if (appendRecovery && appendRecovery.position !== null && !video.seeking && !video.paused &&
+        video.readyState >= 2 && video.currentTime > appendRecovery.position + 0.25) {
       note('HLS:appendRecovery:continued');
       finishAppendRecovery();
     }
@@ -761,6 +807,7 @@
   });
   video.addEventListener('pause', () => {
     if (engine && !loading && video.paused && !video.ended) {
+      if (appendRecovery?.reattaching && wantsPlayback) return;
       rebuffering = false;
       if (video.currentTime > 0 && !appendRecovery) { lastPlayingPosition = 0; playedThisLoad = false; }
       emit('PAUSE');
@@ -873,7 +920,8 @@
     getDurationSec: () => video.duration, getCurrentTimeSec: () => video.currentTime,
     getPlayerState() {
       if (!current) return 'IDLE';
-      if (loading) return wantsPlayback ? 'BUFFERING' : 'PAUSED';
+      if (loading || (appendRecovery?.reattaching && (video.paused || video.readyState < 2)))
+        return wantsPlayback ? 'BUFFERING' : 'PAUSED';
       return video.paused ? 'PAUSED' : rebuffering ? 'BUFFERING' : 'PLAYING';
     },
     play: () => { setPlaybackIntent(true); return video.play(); },

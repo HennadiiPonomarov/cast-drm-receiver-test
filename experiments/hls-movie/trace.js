@@ -74,6 +74,14 @@ function movieInitKid(bytes) {
   return ids.size === 1 && !/^0+$/.test(id) ? id : null;
 }
 
+function movieRetryAfterMs(header) {
+  const value = String(header ?? '').trim();
+  if (!value) return 0;
+  if (/^\d+$/.test(value)) return Number(value) * 1000;
+  const date = Date.parse(value);
+  return Number.isFinite(date) ? Math.max(0, date - Date.now()) : 0;
+}
+
 // A transient throttle on the INITIAL HLS manifest has a single retry, using
 // the loader's own abortable timer. Leave media, licence and other HTTP
 // policies alone. A server asking for more than our budget is not retried.
@@ -88,13 +96,7 @@ function movieInitialManifestPolicy(loader, config) {
     let header;
     try { header = net?.headers?.get?.('Retry-After') ?? net?.getResponseHeader?.('Retry-After') ??
       loader.getResponseHeader?.('Retry-After'); } catch (_) { /* CORS may hide it */ }
-    let delay = 1000;
-    if (header != null && String(header).trim() !== '') {
-      const value = String(header).trim();
-      const ms = /^\d+$/.test(value) ? Number(value)*1000 : Date.parse(value)-Date.now();
-      if (Number.isFinite(ms)) delay = Math.max(delay, ms);
-      else if (/^\d+$/.test(value)) return false;
-    }
+    const delay = Math.max(1000, movieRetryAfterMs(header));
     if (delay > Math.min(8000, original.maxRetryDelayMs)) return false;
     retry.retryDelayMs = delay;
     return true;

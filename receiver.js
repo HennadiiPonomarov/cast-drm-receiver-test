@@ -2760,17 +2760,14 @@ function activeTrackSelection() {
   }
 }
 
-function notifyTrackSelection(requestedSelection = null) {
-  const selection = requestedSelection || activeTrackSelection();
-  if (currentPresentation) {
-    currentPresentation.selectedAudioId = selection.audioId;
-    currentPresentation.selectedSubtitleId = selection.subtitleId;
-  }
+function notifyTrackSelection() {
+  // Notifications can run after a newer sender command. Never write an old
+  // snapshot back into the selection used for seek and LOAD restoration.
   sendReceiverMessage({
     type: 'track-selection',
     contentKey: currentPresentation?.contentKey || '',
     loadId: currentPresentation?.loadId ?? null,
-    ...selection,
+    subtitleId: currentPresentation?.selectedSubtitleId ?? -1,
     audioId: confirmedAudioId(),
   });
 }
@@ -2881,31 +2878,28 @@ function applySelectedOption() {
       currentPresentation.selectedAudioId = Number(item.id);
       currentPresentation.initialAudioName = '';
       currentPresentation.appliedAudioId = Number(item.id);
+      currentPresentation.audioChosenDuringLoad = Boolean(playerManager.isLoadingTracks?.());
     }
-    setTimeout(() => {
-      if (generation !== controlsGeneration) return;
-      notifyTrackSelection({
-        audioId: Number(item.id),
-        subtitleId: currentPresentation?.selectedSubtitleId ?? -1,
-      });
-    }, 0);
+    if (confirmedAudioId() === Number(item.id)) {
+      notifyTrackSelection();
+    } else {
+      setTimeout(() => {
+        if (generation === controlsGeneration) notifyTrackSelection();
+      }, 0);
+    }
     returnControl = 'audio';
   } else if (item.kind === 'subtitle-track') {
     rememberTrackTimeline();
     const subtitleId = item.id < 0 ? -1 : Number(item.id);
     if (currentPresentation) {
-      currentPresentation.selectedSubtitleId = subtitleId;
+      currentPresentation.subtitleChosenDuringLoad = Boolean(playerManager.isLoadingTracks?.());
     }
     localSubtitleSelectionGuard.remember(subtitleId, controlsGeneration);
     setActiveSubtitleIds(subtitleId < 0 ? [] : [subtitleId]);
+    // The site echoes its desired tracks on each catalog. Publish the choice
+    // first so it can acknowledge the new subtitle and release the guard.
+    notifyTrackSelection();
     scheduleTrackSelectionRestore();
-    setTimeout(() => {
-      if (generation !== controlsGeneration) return;
-      notifyTrackSelection({
-        audioId: currentPresentation?.selectedAudioId ?? -1,
-        subtitleId,
-      });
-    }, 0);
     returnControl = 'subtitles';
   } else if (item.kind === 'subtitle-size') {
     subtitleFontScale = item.value;
@@ -3653,6 +3647,7 @@ function restoreRequestedTrackSelection() {
   if (!currentPresentation) {
     return true;
   }
+  if (playerManager.isLoadingTracks?.()) return false;
   try {
     const audioManager = playerManager.getAudioTracksManager();
     const textManager = playerManager.getTextTracksManager();
@@ -3755,6 +3750,7 @@ function applyTrackSelection(message) {
         currentPresentation.selectedAudioId = audioId;
         currentPresentation.appliedAudioId = audioId;
         currentPresentation.initialAudioName = '';
+        currentPresentation.audioChosenDuringLoad = Boolean(playerManager.isLoadingTracks?.());
       }
     }
   }
@@ -3766,7 +3762,7 @@ function applyTrackSelection(message) {
         normalizedSubtitleId);
     } else {
       if (currentPresentation) {
-        currentPresentation.selectedSubtitleId = normalizedSubtitleId;
+        currentPresentation.subtitleChosenDuringLoad = Boolean(playerManager.isLoadingTracks?.());
       }
       setActiveSubtitleIds(normalizedSubtitleId >= 0 ? [normalizedSubtitleId] : []);
     }
@@ -3776,10 +3772,7 @@ function applyTrackSelection(message) {
   if (isOptionsVisible()) {
     renderOptions();
   }
-  notifyTrackSelection({
-    audioId: currentPresentation?.selectedAudioId ?? -1,
-    subtitleId: currentPresentation?.selectedSubtitleId ?? -1,
-  });
+  notifyTrackSelection();
 }
 
 function applyQualityCatalog(message) {
@@ -3834,8 +3827,9 @@ function canChangeReceiverPictureMode() {
   return Boolean(currentPresentation && receiverVideo());
 }
 
-function reportPlaybackRate() {
+function reportPlaybackRate(event) {
   if (!currentPresentation || !receiverVideo()) return;
+  if (event?.type === 'ratechange' && receiverVideo().readyState === 0) return;
   updateControlLabels();
   sendReceiverMessage({
     type: 'playback-rate-changed',
@@ -3873,7 +3867,10 @@ function observeReceiverVideo(next) {
   if (next === observedVideo) return;
   if (observedVideo) {
     observedVideo.removeEventListener('loadedmetadata', applyReceiverPictureMode);
+    observedVideo.removeEventListener('loadedmetadata', restoreRateAfterReattach);
     observedVideo.removeEventListener('durationchange', applyRecordingBoundaryStart);
+    observedVideo.removeEventListener('durationchange', refreshPausedRecordingTimeline);
+    observedVideo.removeEventListener('progress', refreshPausedRecordingTimeline);
     observedVideo.removeEventListener('canplay', applyRecordingBoundaryStart);
     observedVideo.removeEventListener('resize', applyReceiverPictureMode);
     observedVideo.removeEventListener('ratechange', reportPlaybackRate);
@@ -3883,7 +3880,10 @@ function observeReceiverVideo(next) {
   observedVideo = next;
   if (!next) return;
   next.addEventListener('loadedmetadata', applyReceiverPictureMode);
+  next.addEventListener('loadedmetadata', restoreRateAfterReattach);
   next.addEventListener('durationchange', applyRecordingBoundaryStart);
+  next.addEventListener('durationchange', refreshPausedRecordingTimeline);
+  next.addEventListener('progress', refreshPausedRecordingTimeline);
   next.addEventListener('canplay', applyRecordingBoundaryStart);
   next.addEventListener('resize', applyReceiverPictureMode);
   next.addEventListener('ratechange', reportPlaybackRate);
@@ -3892,6 +3892,20 @@ function observeReceiverVideo(next) {
     pictureResizeObserver.observe(next);
   }
   window.addEventListener('resize', applyReceiverPictureMode);
+}
+
+function restoreRateAfterReattach() {
+  // MSE detach resets playbackRate to 1 without a new Cast LOAD.
+  if (currentPresentation && observedVideo?.readyState >= 1 && observedVideo.playbackRate !== requestedPlaybackRate)
+    applyRequestedPlaybackRate();
+}
+
+function refreshPausedRecordingTimeline() {
+  // A paused archive can extend its seekable range without a timeupdate.
+  if (currentPresentation?.isRecording && usesCustomControls() && controlsAreVisible()
+      && playerManager.getPlayerState() === cast.framework.messages.PlayerState.PAUSED) {
+    schedulePauseProgressUpdate();
+  }
 }
 
 function setReceiverPictureMode(mode) {
@@ -4106,15 +4120,23 @@ function previewRemoteSeek(direction) {
     seekCommitTimer = null;
     senderSeekPreviewTimer = clearTimer(senderSeekPreviewTimer);
     const latest = receiverSeekWindow();
-    if (latest && Number.isFinite(target)) {
-      const boundary = recordingSeekBoundary(target, latest);
-      if (boundary) {
-        requestRecordingBoundarySeek(boundary, latest);
-        return;
-      }
-      recordingBoundarySeek.rawTarget = null;
-      playerManager.seek(Math.max(latest.start, Math.min(latest.end, target)));
+    if (!latest || !Number.isFinite(target)) {
+      // An empty seekable range during a buffer replacement invalidates the
+      // whole gesture, including any overrun retained for the next key.
+      cancelSupersededRemoteSeek();
+      scheduleControlsHide();
+      return;
     }
+    const boundary = recordingSeekBoundary(target, latest);
+    if (boundary) {
+      requestRecordingBoundarySeek(boundary, latest);
+      return;
+    }
+    recordingBoundarySeek.rawTarget = null;
+    // The recording may have grown past the preview edge during debounce.
+    // Use the committed position for settling and any immediate follow-up.
+    pendingSeek = Math.max(latest.start, Math.min(latest.end, target));
+    playerManager.seek(pendingSeek);
     scrubPause.finish('remote');
     scheduleControlsHide();
     seekSettleTimer = clearTimer(seekSettleTimer);
@@ -4731,11 +4753,15 @@ if (cast.framework.events.EventType.SWEET_QUALITY_APPLIED) {
 }
 playerManager.addEventListener(cast.framework.events.EventType.PLAYER_LOAD_COMPLETE, event => {
   confirmLocalQualityLoad();
+  // Replacement matches describe the previous LOAD. A choice made while
+  // loading supersedes only that track, not its audio/subtitle counterpart.
   if (currentPresentation && event?.replaceAudioId) {
-    currentPresentation.selectedAudioId = receiverCore.trackIdOrNone(event.matchedAudio);
-    currentPresentation.initialAudioName = '';
+    if (!currentPresentation.audioChosenDuringLoad) {
+      currentPresentation.selectedAudioId = receiverCore.trackIdOrNone(event.matchedAudio);
+      currentPresentation.initialAudioName = '';
+    }
   }
-  if (currentPresentation && (event?.off || event?.replaceSubtitleId)) {
+  if (currentPresentation && !currentPresentation.subtitleChosenDuringLoad && (event?.off || event?.replaceSubtitleId)) {
     currentPresentation.selectedSubtitleId = event.off ? -1 : receiverCore.trackIdOrNone(event.matchedSubtitle);
   }
   if (event?.replaceAudioId || event?.off || event?.replaceSubtitleId) restoreRequestedTrackSelection();
