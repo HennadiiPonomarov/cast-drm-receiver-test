@@ -1,7 +1,7 @@
 {
   "version": "0.0.11",
-  "build": 46,
-  "revision": "596989b99a4b43bf4f21fb2672afc5a759a1be6b509bbd746a504c5e047fa6b1",
+  "build": 47,
+  "revision": "1507f49c61c8b7925b1eee60d6b578399391626997c7a6e55a2ab1d537746a5e",
   "sha256": {
     ".nojekyll": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b",
     "assets/fonts/inter-cyrillic.woff2": "71d5ee93cc1e9f1d520a3a8b66456de18c7879d8df09d57fcd2eaff75fef0075",
@@ -39,19 +39,19 @@
     "assets/sweet-tv-logo.png": "d1bffbf6c1f3f6c23699909d5884066ecd100151b5631210414d621785e15e33",
     "assets/transparent.svg": "fb3d8c18c54f0e3587a6775391fb5bac4b4b0d8f59fe272233ea5a384a542621",
     "experiments/dash/LICENSE.md": "f7cc4ba24850cc564766c75923d07c3d22fa27f304285f4d25ecffeaec964e28",
-    "experiments/dash/adapter.js": "580072683ae757b454a5d0cdc00b997458b4e89535401e024ba6c0db54696d20",
+    "experiments/dash/adapter.js": "d80531d6c860c39c0c0a882c654f7151a4bad4bfaefb8c2116359c81701afc75",
     "experiments/dash/dash-5.3.0.min.js": "1b422435792369cee692cbe12224be971165973eb959f862f4487bf4340d6806",
     "experiments/dash/dash.all.min.js.LICENSE.txt": "6afa2aeb2f859ec67333971d05de07ff333c5761baaf8d9766e18d402467f0fc",
     "experiments/hls-movie/hls.LICENSE": "ca8773cf798c7ed997d4dd7c8e23c348699f8d5b7462636694cc14de6cda12db",
     "experiments/hls-movie/hls.sweet-1.7.3.js": "fad1b71990764ec76fa7552fcb28581713f646362d4d3ebceeb28deedfb5a7bd",
-    "experiments/hls-movie/index.html": "f52a9ba178dab70d4f532e3e49af60d7ec5314d83479a63a8e35fc74993221c0",
-    "experiments/hls-movie/runtime.js": "7f8ee2e409576bcdb0664e76213e6a14a4f3ff6dbe515f4d458376e9105232f9",
-    "experiments/hls-movie/trace.js": "e160fdd63f15935c1920af59b7c96455f7006e7815909f91d37cfe7457296248",
-    "index.html": "02063979a3d9d99d6a61eda85ce2e889b2bbecd9c8f432a24644125c860b2af3",
-    "receiver-bootstrap.js": "2d5ffb670699a487fb6aef2c8cdd71200af8ca3c6ba6fd36e1bd2fa53a109043",
-    "receiver-core.js": "54fd26f414f6301b31d1fdc71868d5eb3558d759f6e59041c487fea0282a69c2",
-    "receiver-drm.js": "1454eb3296f8a03f02f7cf772465d0530d6faa1d90fb1df33857e62453c7002a",
-    "receiver-sbom.json": "aefdb61fa067dce05c8ccca3f663ed714e0de0a32d8519799ef2d00991c66794",
-    "receiver.js": "1cfb8dd715657da2e958c990ccacb2a3f83b6865fd570feb6c180f739a02fdbf"
+    "experiments/hls-movie/index.html": "5cf52e744b92b562e0dec73e90c661fdc4150f0de6b3a296459225ddb1705ae2",
+    "experiments/hls-movie/runtime.js": "eb864295c3a01e68dc2a3a643f3a1e38633f7a6b18b40375c3b8334c199c97a9",
+    "experiments/hls-movie/trace.js": "39345fef53af049f66981bce2640a699623490a1dc8aeb5b7d9f005bc9f03966",
+    "index.html": "f0eda5809ecfb7632cc8e6d33b2ed0dd8cfe3de1fe749b600f67d6c7485d2be3",
+    "receiver-bootstrap.js": "b25f525b743a93c409d805fa373ffa7a96ee3f2e5e0b7d6de21e5c82a4e6ea0c",
+    "receiver-core.js": "2165e3fa8d46863bbb4c5a34c801d22caf1bf96aadf839fb9f74637ac44142e3",
+    "receiver-drm.js": "f4902acdfcac019ce027b99a99db0c38d7807a8f42a5c83ae3809aacb18dd705",
+    "receiver-sbom.json": "ed418d455191a0ce41b954ce61f58016ff1b32e6ab927c69b9e85343fdb57abf",
+    "receiver.js": "43c8bc506010d83ab7092c54efffc5d29ac365893fb63fb57addb47cdf4a38c5"
   }
 }
